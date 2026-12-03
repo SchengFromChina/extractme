@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ report.case_id }} 电子取证分析报告</title>
+<style>
+  :root { --ink:#14181f; --muted:#5b6472; --line:#d8dde5; --accent:#0f5c8c; --high:#a5231d; --medium:#9a6400; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#f3f5f8; color:var(--ink); font:15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  main { max-width: 980px; margin: 32px auto; background:#fff; padding: 56px 64px; box-shadow: 0 8px 40px rgba(20,24,31,.08); }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: .01em; }
+  h2 { margin-top: 40px; padding-bottom: 8px; border-bottom: 2px solid var(--ink); font-size: 20px; }
+  h3 { margin-top: 26px; font-size: 16px; }
+  .meta { color:var(--muted); font-size: 13px; }
+  .banner { background:#fff8e8; border-left:4px solid #c48a00; padding:10px 14px; margin:20px 0; font-size:13px; }
+  table { width:100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 13px; }
+  th, td { text-align:left; border-bottom:1px solid var(--line); padding:7px 8px; vertical-align:top; }
+  th { background:#f7f9fb; font-weight:600; }
+  code { font: 12px/1.5 "Cascadia Code", Consolas, monospace; background:#f1f4f8; padding:1px 4px; border-radius:3px; word-break:break-all; }
+  .high { color:var(--high); font-weight:700; } .medium { color:var(--medium); font-weight:700; }
+  .finding { border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin:18px 0; }
+  .refs { font-size:12px; color:var(--muted); }
+  .refs li { margin:3px 0; }
+  .grid { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:18px 0; }
+  .kpi { background:#f7f9fb; border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .kpi b { display:block; font-size:22px; }
+  .kpi span { color:var(--muted); font-size:12px; }
+  footer { margin-top:48px; padding-top:14px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+  @media print { body{background:#fff} main{box-shadow:none;margin:0;padding:24px} }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{ report.case_id }} 电子取证分析报告</h1>
+  <div class="meta">{{ report.case_name }} · 检验人 {{ report.examiner or "未填写" }} · {{ report.timezone }} · 生成于 {{ report.generated_at }}</div>
+  <div class="banner">本报告由 ExtractMe 自动生成，必须由具备资质的检验人复核后使用。自动化结论不替代司法鉴定意见。</div>
+
+  <h2>摘要</h2>
+  <p>{{ report.summary }}</p>
+  <div class="grid">
+    <div class="kpi"><b>{{ report.stats.nodes }}</b><span>节点</span></div>
+    <div class="kpi"><b>{{ report.stats.committed }}</b><span>完成</span></div>
+    <div class="kpi"><b>{{ report.stats.failed }}</b><span>失败</span></div>
+    <div class="kpi"><b>{{ report.findings|length }}</b><span>发现</span></div>
+  </div>
+
+  <h2>证据清单与哈希</h2>
+  <table><thead><tr><th>ID</th><th>路径</th><th>类型</th><th>大小</th><th>SHA-256</th></tr></thead><tbody>
+  {% for item in report.evidence %}<tr><td>{{ item.id }}</td><td><code>{{ item.path }}</code></td><td>{{ item.kind }}</td><td>{{ item.size }}</td><td><code>{{ item.sha256 }}</code></td></tr>{% endfor %}
+  </tbody></table>
+
+  <h2>分析过程</h2>
+  <table><thead><tr><th>节点</th><th>分支</th><th>标题</th><th>状态</th><th>评分</th><th>检查点</th></tr></thead><tbody>
+  {% for node in report.tree %}<tr><td>{{ node.id }}</td><td>{{ node.branch }}</td><td>{{ node.title }}</td><td>{{ node.state }}</td><td>{{ "%.2f"|format(node.score) if node.score is not none else "-" }}</td><td>{{ node.checkpoint or "-" }}</td></tr>{% endfor %}
+  </tbody></table>
+
+  <h2>发现</h2>
+  {% for finding in findings %}
+  <div class="finding">
+    <h3>{{ loop.index }}. {{ finding.title }} <span class="{{ finding.severity }}">[{{ finding.severity }}]</span></h3>
+    <div class="meta">节点 {{ finding.node_id or "-" }} · MITRE {{ finding.mitre|join(", ") if finding.mitre else "未映射" }}</div>
+    <p>{{ finding.detail }}</p>
+    {% if finding.evidence_refs %}
+    <div class="refs"><b>证据引用</b><ul>
+      {% for ref in finding.evidence_refs %}<li><code>{{ ref.path or ref.get("path", "") }}</code> · <code>{{ (ref.sha256 or ref.get("sha256", ""))[:64] }}</code>{% if ref.evidence_id %} · {{ ref.evidence_id }}{% endif %}</li>{% endfor %}
+    </ul></div>
+    {% else %}<p class="refs">未直接引用产物哈希（低置信度，需人工复核）。</p>{% endif %}
+  </div>
+  {% endfor %}
+
+  <h2>IOC</h2>
+  <table><thead><tr><th>值</th><th>类型</th><th>来源</th></tr></thead><tbody>
+  {% for ioc in report.iocs %}<tr><td><code>{{ ioc.value }}</code></td><td>{{ ioc.type }}</td><td>{{ ioc.source }}</td></tr>{% endfor %}
+  </tbody></table>
+
+  <h2>时间线</h2>
+  <table><thead><tr><th>时间（UTC）</th><th>节点</th><th>事件</th><th>状态</th></tr></thead><tbody>
+  {% for item in report.timeline %}<tr><td>{{ item.ts }}</td><td>{{ item.node }}</td><td>{{ item.title }}</td><td>{{ item.state }}</td></tr>{% endfor %}
+  </tbody></table>
+
+  <h2>MITRE ATT&CK</h2>
+  <p>{{ report.mitre|join(", ") if report.mitre else "未映射。" }}</p>
+
+  <h2>工具与审计</h2>
+  <table><thead><tr><th>工具</th><th>调用次数</th></tr></thead><tbody>
+  {% for tool in report.tools %}<tr><td><code>{{ tool.name }}</code></td><td>{{ tool.calls }}</td></tr>{% endfor %}
+  </tbody></table>
+  <p class="refs">审计账本 {{ report.audit.records or 0 }} 条 · 哈希链{{ "通过" if report.audit.chain_ok else "失败" }} · digest <code>{{ report.audit.digest or "-" }}</code></p>
+
+  <h2>局限性</h2>
+  <ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul>
+
+  <footer>ExtractMe · 报告生成时间 {{ report.generated_at }} · 请结合原始证据与审计账本复核。</footer>
+</main>
+</body>
+</html>

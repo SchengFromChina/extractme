@@ -1,0 +1,98 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "extractme"
+version = "0.1.0"
+description = "ExtractMe — auditable, branchable digital-forensics agent with a left-to-right process-tree TUI"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = { text = "MIT" }
+authors = [{ name = "ExtractMe contributors" }]
+keywords = ["dfir", "forensics", "agent", "tui", "incident-response"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Information Technology",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+]
+dependencies = [
+  "textual>=1.0",
+  "rich>=13.9",
+  "httpx>=0.27",
+  "pydantic>=2.8",
+  "tomli-w>=1.0",
+  "platformdirs>=4.2",
+  "filelock>=3.15",
+  "jinja2>=3.1",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+forensic = [
+  "pytsk3",
+  "yara-python>=4.5",
+  "pefile>=2024.8.26",
+  "python-evtx>=0.7",
+  "regipy>=5.0",
+  "scapy>=2.5",
+]
+report = ["weasyprint>=62"]
+dev = [
+  "pytest>=8.2",
+  "pytest-asyncio>=0.24",
+  "ruff>=0.6",
+  "mypy>=1.11",
+  "types-PyYAML",
+]
+
+[project.scripts]
+extractme = "extractme.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/extractme"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/extractme", "tests", "docs", "README.md", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
+markers = [
+  "slow: long-running integration tests",
+  "tui: Textual UI tests",
+  "forensic: tests requiring optional forensic libraries",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+  "E501",
+  "B008",
+  "SIM105",
+  "RUF001",
+  "RUF002",
+  "RUF003",
+  "RUF006",
+  "RUF012",
+]
+
+[tool.mypy]
+python_version = "3.12"
+packages = ["extractme"]
+strict_optional = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "extractme.tui.app"
+disable_error_code = ["union-attr"]

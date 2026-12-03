@@ -1,0 +1,185 @@
+Screen {
+    background: $surface;
+    color: $text;
+}
+
+#header {
+    height: 1;
+    background: $panel;
+    padding: 0 1;
+}
+
+#main {
+    height: 1fr;
+}
+
+#canvas {
+    width: 1fr;
+    height: 1fr;
+    background: $surface;
+}
+
+#canvas:focus {
+    border: none;
+}
+
+#vsplit {
+    width: 1;
+    height: 1fr;
+    background: $panel;
+}
+
+#vsplit:hover {
+    background: $primary;
+}
+
+#hsplit {
+    height: 1;
+    background: $panel;
+}
+
+#hsplit:hover {
+    background: $primary;
+}
+
+#inspector {
+    width: 42;
+    height: 1fr;
+    background: $surface;
+    border-left: solid $panel;
+}
+
+TabbedContent {
+    height: 1fr;
+}
+
+TabPane {
+    padding: 0 1;
+}
+
+#events {
+    height: 10;
+    border-top: solid $panel;
+    background: $surface;
+}
+
+#event-filter {
+    height: 3;
+}
+
+.filter-button {
+    height: 3;
+    min-width: 8;
+    margin: 0 1 0 0;
+    padding: 0 1;
+}
+
+TabbedContent Tabs {
+    width: 100%;
+}
+
+TabbedContent Tab {
+    min-width: 6;
+    padding: 0;
+}
+
+#event-log {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#status {
+    height: 1;
+    background: $panel;
+    color: $text-muted;
+    padding: 0 1;
+}
+
+#empty {
+    height: 1fr;
+    align: center middle;
+}
+
+#empty-title {
+    width: auto;
+    height: auto;
+    text-align: center;
+    content-align: center middle;
+    color: $text;
+    padding: 2 4;
+}
+
+#empty-actions {
+    height: 3;
+    align: center middle;
+}
+
+#empty-actions Button {
+    margin: 0 1;
+}
+
+ConfirmScreen, PromptScreen, ContextMenu, CommandPalette, HelpScreen {
+    align: center middle;
+    background: $background 70%;
+}
+
+.modal {
+    width: 68;
+    height: auto;
+    padding: 1 2;
+    background: $surface;
+    border: thick $primary;
+}
+
+.modal-title {
+    text-style: bold;
+    color: $accent;
+    margin-bottom: 1;
+}
+
+.modal-body {
+    margin-bottom: 1;
+}
+
+.modal-actions {
+    height: 3;
+    align-horizontal: right;
+}
+
+.context-menu {
+    width: 42;
+    height: auto;
+    padding: 1;
+    background: $surface;
+    border: thick $primary;
+}
+
+.context-menu OptionList {
+    height: auto;
+    max-height: 12;
+}
+
+.palette {
+    width: 62;
+    height: auto;
+    padding: 1;
+    background: $surface;
+    border: thick $accent;
+}
+
+.palette Input {
+    margin-bottom: 1;
+}
+
+.palette OptionList {
+    height: auto;
+    max-height: 16;
+}
+
+.help {
+    width: 82;
+}
+
+.help .modal-body {
+    padding: 1 0;
+}

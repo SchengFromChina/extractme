@@ -1,0 +1,106 @@
+# {{ report.case_id }} 电子取证分析报告
+
+- 案件：{{ report.case_name }}
+- 检验人：{{ report.examiner or "未填写" }}
+- 时区：{{ report.timezone }}
+- 生成时间（UTC）：{{ report.generated_at }}
+- 分析目标：{{ report.goal or "（未填写）" }}
+
+> 本报告由 ExtractMe 自动生成，必须由具备资质的检验人复核后使用。自动化结论不替代司法鉴定意见。
+
+## 1. 摘要
+
+{{ report.summary }}
+
+| 指标 | 数值 |
+|---|---|
+| 节点 | {{ report.stats.nodes }} |
+| 完成 | {{ report.stats.committed }} |
+| 失败 | {{ report.stats.failed }} |
+| 剪枝 | {{ report.stats.pruned }} |
+| 发现 | {{ findings | length }} |
+| IOC | {{ report.iocs | length }} |
+
+## 2. 证据清单与哈希
+
+| ID | 路径 | 类型 | 大小 | SHA-256 |
+|---|---|---|---|---|
+{% for item in report.evidence -%}
+| {{ item.id }} | `{{ item.path }}` | {{ item.kind }} | {{ item.size }} | `{{ item.sha256 }}` |
+{% endfor %}
+
+## 3. 分析过程（任务树）
+
+| 节点 | 分支 | 标题 | 状态 | 评分 | 检查点 |
+|---|---|---|---|---|---|
+{% for node in report.tree -%}
+| {{ node.id }} | {{ node.branch }} | {{ node.title }} | {{ node.state }} | {{ "%.2f"|format(node.score) if node.score is not none else "-" }} | {{ node.checkpoint or "-" }} |
+{% endfor %}
+
+## 4. 发现
+
+{% for finding in findings -%}
+### 4.{{ loop.index }} {{ finding.title }}
+
+- 严重性：**{{ finding.severity }}**
+- 节点：{{ finding.node_id or "-" }}
+- MITRE ATT&CK：{{ finding.mitre | join(", ") if finding.mitre else "未映射" }}
+
+{{ finding.detail }}
+
+**证据引用：**
+
+{% if finding.evidence_refs -%}
+{% for ref in finding.evidence_refs -%}
+- `{{ ref.path or ref.get("path", "") }}` · `{{ (ref.sha256 or ref.get("sha256", ""))[:64] }}`{% if ref.evidence_id %} · {{ ref.evidence_id }}{% endif %}
+
+{% endfor %}
+{% else -%}
+- 未直接引用产物哈希（低置信度，需人工复核）。
+{% endif %}
+
+{% endfor %}
+
+## 5. IOC
+
+| 值 | 类型 | 来源 |
+|---|---|---|
+{% for ioc in report.iocs -%}
+| `{{ ioc.value }}` | {{ ioc.type }} | {{ ioc.source }} |
+{% endfor %}
+
+{% if not report.iocs -%}
+未提取到 IOC。
+{% endif %}
+
+## 6. 时间线
+
+| 时间（UTC） | 节点 | 事件 | 状态 |
+|---|---|---|---|
+{% for item in report.timeline -%}
+| {{ item.ts }} | {{ item.node }} | {{ item.title }} | {{ item.state }} |
+{% endfor %}
+
+## 7. MITRE ATT&CK 映射
+
+{{ report.mitre | join(", ") if report.mitre else "未映射。" }}
+
+## 8. 工具与版本
+
+| 工具 | 调用次数 |
+|---|---|
+{% for tool in report.tools -%}
+| `{{ tool.name }}` | {{ tool.calls }} |
+{% endfor %}
+
+## 9. 审计摘要
+
+- 账本记录数：{{ report.audit.records or 0 }}
+- 哈希链校验：{{ "通过" if report.audit.chain_ok else "失败" }}
+- 最新哈希：`{{ report.audit.digest or "-" }}`
+
+## 10. 局限性
+
+{% for item in report.limitations -%}
+- {{ item }}
+{% endfor %}
