@@ -32,6 +32,7 @@ dependencies = [
 [project.optional-dependencies]
 forensic = [
   "pytsk3",
+  "libewf-python",
   "yara-python>=4.5",
   "pefile>=2024.8.26",
   "python-evtx>=0.7",

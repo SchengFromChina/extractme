@@ -70,6 +70,63 @@ class CanvasRender:
     minimap_hits: list[tuple[str, Rect]] = field(default_factory=list)
     content_width: int = 0
     content_height: int = 0
+    viewport_width: int = 0
+    viewport_height: int = 0
+    v_scrollbar: Rect | None = None
+    v_thumb: Rect | None = None
+    h_scrollbar: Rect | None = None
+    h_thumb: Rect | None = None
+
+
+def viewport_metrics(
+    content_width: int,
+    content_height: int,
+    width: int,
+    height: int,
+    *,
+    top: int = 1,
+) -> tuple[int, int, bool, bool]:
+    """Resolve the canvas viewport and which scrollbars are needed.
+
+    Scrollbars take up a cell themselves, so visibility has to be solved as a
+    fixed point: adding a vertical bar can make a previously fitting layout
+    need a horizontal bar, and vice versa.  Returns ``(view_width,
+    view_height, show_vertical, show_horizontal)``.
+    """
+    width = max(1, int(width))
+    height = max(1, int(height))
+    top = max(0, min(int(top), height - 1))
+    show_v = content_height + top > height
+    show_h = content_width > width
+    for _ in range(3):
+        view_w = max(1, width - (1 if show_v else 0))
+        view_h = max(1, height - top - (1 if show_h else 0))
+        next_v = content_height > view_h
+        next_h = content_width > view_w
+        if (next_v, next_h) == (show_v, show_h):
+            break
+        show_v, show_h = next_v, next_h
+    view_w = max(1, width - (1 if show_v else 0))
+    view_h = max(1, height - top - (1 if show_h else 0))
+    return view_w, view_h, show_v, show_h
+
+
+def _thumb_geometry(
+    track_start: int,
+    track_length: int,
+    viewport: int,
+    content: int,
+    offset: int,
+) -> tuple[int, int]:
+    """Return ``(thumb_length, thumb_start)`` for one scrollbar."""
+    track_length = max(1, track_length)
+    thumb_length = max(1, min(track_length, round(track_length * viewport / max(1, content))))
+    max_scroll = max(0, content - viewport)
+    travel = max(0, track_length - thumb_length)
+    if max_scroll <= 0 or travel <= 0:
+        return thumb_length, track_start
+    offset = max(0, min(int(offset), max_scroll))
+    return thumb_length, track_start + round(travel * offset / max_scroll)
 
 
 class Grid:
@@ -227,11 +284,15 @@ def render_canvas(
     scroll_y = int(scroll_y)
     grid = Grid(max(1, width), max(1, height))
     render = CanvasRender(text=Text(), content_width=layout.width, content_height=layout.height + 1)
-    if breadcrumb:
-        grid.text(0, 0, clip(breadcrumb, width), "bold #7dd3fc")
-        grid.put(0, 0, "▌", "bold #38bdf8")
     top = 1
-    max(1, height - top)
+    view_w, view_h, show_v, show_h = viewport_metrics(
+        layout.width, layout.height, width, height, top=top
+    )
+    render.viewport_width = view_w
+    render.viewport_height = view_h
+    if breadcrumb:
+        grid.text(0, 0, clip(breadcrumb, view_w), "bold #7dd3fc")
+        grid.put(0, 0, "▌", "bold #38bdf8")
 
     def sx(x: int) -> int:
         return int(x) - scroll_x
@@ -264,7 +325,7 @@ def render_canvas(
         node = box.node
         x = sx(box.x)
         y = sy(box.y)
-        if x + box.w <= 0 or x >= width or y + box.h <= 0 or y >= height:
+        if x + box.w <= 0 or x >= view_w or y + box.h <= 0 or y >= top + view_h:
             continue
         node_rect = Rect(x, y, box.w, box.h)
         render.node_hits[node.id] = node_rect
@@ -326,12 +387,13 @@ def render_canvas(
             grid.put(x + box.w - 3, button_y, pulse, "bold cyan")
 
     # minimap (2x2 cells per node), placed in a free corner if possible
-    if show_minimap and width >= 70 and height >= 16 and layout.boxes:
+    if show_minimap and view_w >= 70 and view_h >= 16 and layout.boxes:
         mm_w, mm_h = 22, 7
+        bottom = top + view_h
         candidates = [
-            (width - mm_w - 1, top),
-            (width - mm_w - 1, height - mm_h - 1),
-            (1, height - mm_h - 1),
+            (view_w - mm_w - 1, top),
+            (view_w - mm_w - 1, bottom - mm_h - 1),
+            (1, bottom - mm_h - 1),
         ]
         chosen = None
         for cx, cy in candidates:
@@ -357,11 +419,29 @@ def render_canvas(
                 render.minimap_hits.append((box.node.id, Rect(px, py, 2, 1)))
             grid.text(mx, my + mm_h - 1, "└────────────────────┘", "grey37")
 
-    # scrollbar hints
-    if layout.width > width:
-        grid.text(width - 1, height - 1, "↔", "grey37")
-    if layout.height + top > height:
-        grid.text(width - 2, height - 1, "↕", "grey37")
+    # scrollbars: real, draggable thumbs (see TreeCanvas.on_mouse_*).
+    if show_v:
+        track = Rect(width - 1, top, 1, view_h)
+        thumb_len, thumb_start = _thumb_geometry(top, view_h, view_h, layout.height, scroll_y)
+        thumb = Rect(width - 1, thumb_start, 1, thumb_len)
+        for row in range(track.y, track.y + track.h):
+            grid.put(track.x, row, "░", "grey30")
+        for row in range(thumb.y, thumb.y + thumb.h):
+            grid.put(thumb.x, row, "█", "bold #7dd3fc")
+        render.v_scrollbar = track
+        render.v_thumb = thumb
+        grid.put(width - 1, height - 1, " ", "")
+    if show_h:
+        track = Rect(0, height - 1, view_w, 1)
+        thumb_len, thumb_start = _thumb_geometry(0, view_w, view_w, layout.width, scroll_x)
+        thumb = Rect(thumb_start, height - 1, thumb_len, 1)
+        for col in range(track.x, track.x + track.w):
+            grid.put(col, track.y, "░", "grey30")
+        for col in range(thumb.x, thumb.x + thumb.w):
+            grid.put(col, thumb.y, "█", "bold #7dd3fc")
+        render.h_scrollbar = track
+        render.h_thumb = thumb
+        grid.put(width - 1, height - 1, " ", "")
 
     render.text = grid.to_text()
     return render

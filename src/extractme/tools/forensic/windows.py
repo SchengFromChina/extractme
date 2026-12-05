@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover
 try:  # optional dependency
     from regipy.registry import RegistryHive
 except ImportError:  # pragma: no cover
-    RegistryHive = None  # type: ignore
+    RegistryHive = None
 
 from ...ids import new_ulid
 from ..base import ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec

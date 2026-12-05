@@ -12,7 +12,7 @@ from textual.widget import Widget
 
 from ..orchestration.tree import TreeNode, TreeService
 from .layout import Layout, LayoutOptions, Rect, layout_tree
-from .render import CanvasRender, render_canvas
+from .render import CanvasRender, render_canvas, viewport_metrics
 
 
 class TreeCanvas(Widget, can_focus=True):
@@ -66,19 +66,21 @@ class TreeCanvas(Widget, can_focus=True):
         self.compact = compact
         self.show_pruned = show_pruned
         self.view_mode = "agent"
-        self.scroll_x: int = 0
-        self.scroll_y: int = 0
+        self.view_x: int = 0
+        self.view_y: int = 0
         self.tick = 0
         self._render_result: CanvasRender | None = None
         self._layout: Layout | None = None
         self._dragging = False
         self._drag_start: tuple[int, int] | None = None
         self._drag_origin: tuple[int, int] = (0, 0)
-        self._drag_origin = (self.scroll_x, self.scroll_y)
+        self._drag_origin = (self.view_x, self.view_y)
         self._drag_node: str | None = None
         self._drag_moved = False
         self._last_click: tuple[str, float] | None = None
         self._minimap: list[tuple[str, Rect]] = []
+        self._scroll_drag: str | None = None
+        self._scroll_grab = 0
 
     # -------------------------------------------------------------- data
     def attach(self, tree: TreeService) -> None:
@@ -160,10 +162,13 @@ class TreeCanvas(Widget, can_focus=True):
         return "根 / " + " / ".join(labels) + "   (Esc 返回)"
 
     def _clamp(self, layout: Layout) -> None:
-        max_x = max(0, layout.width - max(1, self.size.width) + 1)
-        max_y = max(0, layout.height - max(1, self.size.height - 1) + 1)
-        self.scroll_x = max(0, min(self.scroll_x, max_x))
-        self.scroll_y = max(0, min(self.scroll_y, max_y))
+        view_w, view_h, _, _ = viewport_metrics(
+            layout.width, layout.height, self.size.width, self.size.height, top=1
+        )
+        max_x = max(0, layout.width - view_w)
+        max_y = max(0, layout.height - view_h)
+        self.view_x = max(0, min(self.view_x, max_x))
+        self.view_y = max(0, min(self.view_y, max_y))
 
     # ------------------------------------------------------------- render
     def render(self) -> Text:
@@ -180,8 +185,8 @@ class TreeCanvas(Widget, can_focus=True):
             layout,
             width=self.size.width,
             height=self.size.height,
-            scroll_x=self.scroll_x,
-            scroll_y=self.scroll_y,
+            scroll_x=self.view_x,
+            scroll_y=self.view_y,
             selected=self.selected,
             hover=self.hover_node,
             breadcrumb=self._breadcrumb(),
@@ -201,15 +206,22 @@ class TreeCanvas(Widget, can_focus=True):
         if node_id and (known or in_view):
             self.selected = node_id
             if scroll and self._layout and node_id in self._layout.boxes:
+                view_w, view_h, _, _ = viewport_metrics(
+                    self._layout.width,
+                    self._layout.height,
+                    self.size.width,
+                    self.size.height,
+                    top=1,
+                )
                 box = self._layout.boxes[node_id]
-                if box.x < self.scroll_x:
-                    self.scroll_x = max(0, box.x - 2)
-                elif box.x + box.w > self.scroll_x + self.size.width:
-                    self.scroll_x = box.x + box.w - self.size.width + 2
-                if box.y < self.scroll_y:
-                    self.scroll_y = max(0, box.y - 1)
-                elif box.y + box.h > self.scroll_y + self.size.height - 1:
-                    self.scroll_y = box.y + box.h - self.size.height + 2
+                if box.x < self.view_x:
+                    self.view_x = max(0, box.x - 2)
+                elif box.x + box.w > self.view_x + view_w:
+                    self.view_x = box.x + box.w - view_w + 2
+                if box.y < self.view_y:
+                    self.view_y = max(0, box.y - 1)
+                elif box.y + box.h > self.view_y + view_h:
+                    self.view_y = box.y + box.h - view_h + 2
             self.post_message(self.NodeSelected(node_id))
             self.refresh()
 
@@ -276,7 +288,7 @@ class TreeCanvas(Widget, can_focus=True):
 
     def action_toggle_process(self) -> None:
         self.view_mode = "process" if self.view_mode == "agent" else "agent"
-        self.scroll_x = self.scroll_y = 0
+        self.view_x = self.view_y = 0
         if self.view_mode == "process":
             self.selected = "P000"
         elif self.tree_service and self.tree_service.root:
@@ -312,6 +324,65 @@ class TreeCanvas(Widget, can_focus=True):
                 return node_id
         return None
 
+    def _scrollbar_hit(self, x: int, y: int) -> tuple[str, str] | None:
+        """Return ``(axis, "thumb"|"track")`` when the pointer is on a scrollbar."""
+        result = self._render_result
+        if result is None:
+            return None
+        for axis, thumb, track in (
+            ("v", result.v_thumb, result.v_scrollbar),
+            ("h", result.h_thumb, result.h_scrollbar),
+        ):
+            if thumb is not None and thumb.contains(x, y):
+                return axis, "thumb"
+            if track is not None and track.contains(x, y):
+                return axis, "track"
+        return None
+
+    def _scroll_from_thumb(self, axis: str, thumb_start: int) -> None:
+        """Map a desired thumb start (cell coordinate) to the scroll offset."""
+        result = self._render_result
+        layout = self._layout
+        if result is None or layout is None:
+            return
+        if axis == "v" and result.v_scrollbar and result.v_thumb:
+            travel = result.v_scrollbar.h - result.v_thumb.h
+            max_scroll = max(0, layout.height - result.viewport_height)
+            relative = max(0, min(thumb_start - result.v_scrollbar.y, travel))
+            self.view_y = round(relative * max_scroll / travel) if travel else 0
+        elif axis == "h" and result.h_scrollbar and result.h_thumb:
+            travel = result.h_scrollbar.w - result.h_thumb.w
+            max_scroll = max(0, layout.width - result.viewport_width)
+            relative = max(0, min(thumb_start - result.h_scrollbar.x, travel))
+            self.view_x = round(relative * max_scroll / travel) if travel else 0
+
+    def _begin_scroll_drag(self, axis: str, part: str, coordinate: int) -> None:
+        result = self._render_result
+        if result is None:
+            return
+        if axis == "v":
+            track, thumb = result.v_scrollbar, result.v_thumb
+        else:
+            track, thumb = result.h_scrollbar, result.h_thumb
+        if track is None or thumb is None:
+            return
+        track_start = track.y if axis == "v" else track.x
+        track_length = track.h if axis == "v" else track.w
+        thumb_length = thumb.h if axis == "v" else thumb.w
+        thumb_start = thumb.y if axis == "v" else thumb.x
+        travel = max(0, track_length - thumb_length)
+        if part == "thumb":
+            grab = coordinate - thumb_start
+        else:
+            # Clicking the track jumps the thumb under the pointer, then drags.
+            relative = max(0, min(coordinate - thumb_length // 2 - track_start, travel))
+            grab = coordinate - (track_start + relative)
+            self._scroll_from_thumb(axis, track_start + relative)
+        self._scroll_drag = axis
+        self._scroll_grab = max(0, min(grab, max(0, thumb_length - 1)))
+        self.capture_mouse()
+        self.refresh()
+
     def on_mouse_down(self, event: events.MouseDown) -> None:
         x, y = self._local(event)
         if event.button == 3:
@@ -326,6 +397,13 @@ class TreeCanvas(Widget, can_focus=True):
                 self.select(node_id)
             return
         if event.button != 1:
+            return
+        scrollbar = self._scrollbar_hit(x, y)
+        if scrollbar:
+            axis, part = scrollbar
+            self._drag_node = None
+            self._dragging = False
+            self._begin_scroll_drag(axis, part, y if axis == "v" else x)
             return
         button = self._hit_button(x, y)
         if button:
@@ -353,21 +431,34 @@ class TreeCanvas(Widget, can_focus=True):
             return
         self._dragging = True
         self._drag_start = (x, y)
-        self._drag_origin = (self.scroll_x, self.scroll_y)
+        self._drag_origin = (self.view_x, self.view_y)
         self.capture_mouse()
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
         x, y = self._local(event)
+        if self._scroll_drag:
+            coordinate = y if self._scroll_drag == "v" else x
+            self._scroll_from_thumb(self._scroll_drag, coordinate - self._scroll_grab)
+            self.refresh()
+            return
         if self._dragging and self._drag_start:
             dx = x - self._drag_start[0]
             dy = y - self._drag_start[1]
-            self.scroll_x = max(0, self._drag_origin[0] - dx)
-            self.scroll_y = max(0, self._drag_origin[1] - dy)
+            self.view_x = max(0, self._drag_origin[0] - dx)
+            self.view_y = max(0, self._drag_origin[1] - dy)
+            if self._layout:
+                self._clamp(self._layout)
             self.refresh()
             return
         if self._drag_node and self._drag_start:
             if abs(x - self._drag_start[0]) + abs(y - self._drag_start[1]) > 3:
                 self._drag_moved = True
+            return
+        if self._scrollbar_hit(x, y):
+            if self.hover_node is not None:
+                self.hover_node = None
+                self.post_message(self.HoverChanged(None))
+                self.refresh()
             return
         node_id = self._hit_node(x, y)
         if node_id != self.hover_node:
@@ -377,6 +468,10 @@ class TreeCanvas(Widget, can_focus=True):
 
     def on_mouse_up(self, event: events.MouseUp) -> None:
         if event.button != 1:
+            return
+        if self._scroll_drag:
+            self._scroll_drag = None
+            self.release_mouse()
             return
         if self._drag_node and self._drag_moved:
             x, y = self._local(event)
@@ -391,27 +486,37 @@ class TreeCanvas(Widget, can_focus=True):
     def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
         if event.ctrl:
             self.action_toggle_compact()
+            return
         elif event.shift:
-            self.scroll_x += 4
+            self.view_x += 4
         else:
-            self.scroll_y += 3
+            self.view_y += 3
+        if self._layout:
+            self._clamp(self._layout)
         self.refresh()
 
     def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
         if event.ctrl:
             self.action_toggle_compact()
+            return
         elif event.shift:
-            self.scroll_x = max(0, self.scroll_x - 4)
+            self.view_x = max(0, self.view_x - 4)
         else:
-            self.scroll_y = max(0, self.scroll_y - 3)
+            self.view_y = max(0, self.view_y - 3)
+        if self._layout:
+            self._clamp(self._layout)
         self.refresh()
 
     def on_mouse_scroll_left(self, event: events.MouseScrollLeft) -> None:
-        self.scroll_x = max(0, self.scroll_x - 4)
+        self.view_x = max(0, self.view_x - 4)
+        if self._layout:
+            self._clamp(self._layout)
         self.refresh()
 
     def on_mouse_scroll_right(self, event: events.MouseScrollRight) -> None:
-        self.scroll_x += 4
+        self.view_x += 4
+        if self._layout:
+            self._clamp(self._layout)
         self.refresh()
 
     def key_escape(self) -> None:

@@ -6,7 +6,7 @@
 
 | 模块 | 文件 | 说明 |
 |---|---|---|
-| 配置 | `config/` | Pydantic schema、层级合并、TOML、环境变量、钥匙串可选 |
+| 配置 | `config/` | Pydantic schema、层级合并、TOML、环境变量、钥匙串/用户级 secrets.toml |
 | Provider | `providers/` | OpenAI Chat 流式/工具调用/重试、Fake、Responses、Anthropic、能力缓存 |
 | Agent | `agent/` | 上下文预算、工具循环、Planner/Worker/Reviewer/Reporter、并行只读工具 |
 | 编排 | `orchestration/` | 树状态机、Reviewer ops、预算、评分、调度、报告触发 |
@@ -14,10 +14,12 @@
 | 证据 | `evidence/` | 登记/复制/只读、SHA-256、格式识别、校验、清单 |
 | 取证 | `tools/forensic/` | 31 个工具（磁盘/内存/Windows/PCAP/YARA/逆向/IOC/VT） |
 | 审计 | `audit/` | 哈希链、事件回放、篡改定位 |
-| MCP | `mcp/` | stdio + HTTP 客户端/服务端、ACL、工具代理、Manager |
+| MCP | `mcp/` | stdio + HTTP 客户端/服务端、ACL、工具代理、Manager、配置增删/连通性探测 |
 | TUI | `tui/` | 左→右 tidy tree、鼠标、Inspector、事件过滤、命令面板、Focus、minimap、进程树 |
+| 首页 | `tui/home.py`, `tui/settings.py` | opencode 风格启动页、`/` 命令补全、案件选择器、Agents/Provider/MCP/Config/Doctor 面板 |
+| 诊断 | `diagnostics.py` | `doctor` 与 TUI 共用的环境/依赖/Key 检查 |
 | 报告 | `report/` | Markdown/HTML 模板、证据引用、IOC/时间线/MITRE/审计摘要 |
-| CLI | `cli.py` | init/case/tui/run/report/audit/replay/doctor/mcp |
+| CLI | `cli.py` | 无参数启动首页；init/case/home/tui/run/report/audit/replay/doctor/mcp |
 
 ## 有意的简化 / 未完成
 
@@ -34,10 +36,10 @@
 
 ```text
 uv run ruff check .          # pass
-uv run mypy src              # pass (76 files)
-uv run pytest -q             # 92 passed
+uv run mypy src              # pass (79 files)
+uv run pytest -q             # 101 passed, 2 skipped
 uv build                     # wheel + sdist
 uv tool install / wheel 安装 # 已验证 --version
 ```
 
-TUI 快照：`tests/snapshots/tui_80x24.txt`（80×24 固定树），另含 120×40 Textual smoke。
+TUI 快照：`tests/snapshots/tui_80x24.txt`（80×24 固定树），另含 120×40 Textual smoke、首页 100×32/80×24 渲染与 `/` 命令补全测试。

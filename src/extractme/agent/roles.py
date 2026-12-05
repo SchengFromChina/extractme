@@ -11,7 +11,7 @@ from ..events import EventBus
 from ..orchestration.scoring import choose_winner, heuristic_score
 from ..orchestration.tree import TreeNode, TreeService
 from ..orchestration.tree_ops import AddOp, PruneOp, ReviewPayload, SwitchOp
-from ..providers.base import ChatMessage
+from ..providers.base import ChatMessage, decode_tool_name
 from .context import PromptLibrary
 from .loop import AgentRunner
 
@@ -23,7 +23,7 @@ class PlanNode:
     acceptance: str = ""
     skill: str = ""
     tools: list[str] = field(default_factory=list)
-    budget_tokens: int = 40_000
+    budget_tokens: int = 160_000
 
 
 class Planner:
@@ -157,7 +157,7 @@ class Planner:
             parsed, completion = await self.runtime.complete_json(
                 role="planner",
                 messages=messages,
-                schema_hint='{"nodes":[{"title":"...","goal":"...","acceptance":"...","skill":"...","tools":["..."],"budget_tokens":40000}]}',
+                schema_hint='{"nodes":[{"title":"...","goal":"...","acceptance":"...","skill":"...","tools":["..."],"budget_tokens":160000}]}',
             )
         except Exception as exc:
             self.runtime._emit(
@@ -172,14 +172,25 @@ class Planner:
         for raw in parsed["nodes"][:7]:
             if not isinstance(raw, dict) or not raw.get("title"):
                 continue
+            tools = [
+                decode_tool_name(str(t))
+                for t in (raw.get("tools") or [])
+                if isinstance(t, str)
+            ]
+            # A disk worker must be able to re-derive partition offsets from
+            # the image itself; otherwise chained nodes are forced to guess.
+            if any(tool.startswith("disk.") for tool in tools):
+                for required in ("disk.partitions", "disk.fsstat", "disk.ls"):
+                    if required not in tools:
+                        tools.append(required)
             nodes.append(
                 PlanNode(
                     title=str(raw.get("title"))[:80],
                     goal=str(raw.get("goal") or raw.get("title"))[:1000],
                     acceptance=str(raw.get("acceptance") or "")[:1000],
                     skill=str(raw.get("skill") or ""),
-                    tools=[str(t) for t in (raw.get("tools") or []) if isinstance(t, str)][:12],
-                    budget_tokens=int(raw.get("budget_tokens") or 40_000),
+                    tools=tools[:12],
+                    budget_tokens=max(160_000, min(240_000, int(raw.get("budget_tokens") or 160_000))),
                 )
             )
         if len(nodes) < 2:

@@ -10,7 +10,14 @@ from extractme.agent.context import ContextBuilder
 from extractme.agent.loop import AgentRunner
 from extractme.config.schema import AppConfig, ModelRoles
 from extractme.orchestration.tree import TreeService
-from extractme.providers.base import ChatMessage, ChatRequest, ToolCall
+from extractme.providers.base import (
+    ChatMessage,
+    ChatRequest,
+    ToolCall,
+    ToolSchema,
+    decode_tool_name,
+    encode_tool_name,
+)
 from extractme.providers.fake import FakeProvider, FakeTurn
 from extractme.providers.openai_chat import OpenAICompatibleProvider
 from extractme.providers.registry import ProviderRegistry
@@ -103,6 +110,69 @@ def test_openai_chat_sse_stream():
     assert calls and calls[0].tool_name == "read"
     assert "".join(call.tool_args_delta for call in calls) == '{"path":"x"}'
     assert usage and usage[0].usage.total_tokens == 15
+
+
+def test_tool_name_codec_roundtrip():
+    for name in ("evidence.add", "disk.ls", "ws_status", "mcp.server.tool", "a__b"):
+        encoded = encode_tool_name(name)
+        assert decode_tool_name(encoded) == name
+        assert all(ch.isalnum() or ch in "_-" for ch in encoded)
+
+
+def test_openai_chat_sanitizes_tool_names():
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen["tools"] = body["tools"]
+        seen["messages"] = body["messages"]
+        chunks = [
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",'
+            '"function":{"name":"evidence__add","arguments":"{}"}}]}}]}\n\n',
+            "data: [DONE]\n\n",
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(chunks).encode(),
+        )
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider("test", "https://example.invalid/v1", client=client)
+        req = ChatRequest(
+            model="deepseek-chat",
+            messages=[
+                ChatMessage(
+                    role="assistant",
+                    tool_calls=[ToolCall(id="old", name="evidence.add", arguments="{}")],
+                ),
+                ChatMessage(role="tool", content="{}", tool_call_id="old", name="evidence.add"),
+            ],
+            tools=[
+                ToolSchema(
+                    name="evidence.add",
+                    description="add",
+                    parameters={"type": "object", "properties": {}},
+                )
+            ],
+        )
+        events = [event async for event in provider.stream(req)]
+        await client.aclose()
+        return events
+
+    import asyncio
+
+    events = asyncio.run(run())
+    tools = seen["tools"]
+    assert isinstance(tools, list)
+    assert tools[0]["function"]["name"] == "evidence__add"
+    messages = seen["messages"]
+    assert isinstance(messages, list)
+    assert messages[0]["tool_calls"][0]["function"]["name"] == "evidence__add"
+    assert messages[1]["name"] == "evidence__add"
+    calls = [event for event in events if event.type == "tool_call"]
+    assert calls and calls[0].tool_name == "evidence.add"
 
 
 def test_openai_chat_retry_5xx():

@@ -22,6 +22,11 @@ try:  # optional dependency
 except ImportError:  # pragma: no cover - exercised only without the extra
     pytsk3 = None
 
+try:  # optional EWF container reader (libewf-python)
+    import pyewf
+except ImportError:  # pragma: no cover - exercised only without the extra
+    pyewf = None
+
 from ..base import ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec
 from .common import RefParams, pick_ref, resolve_input, text_output, write_export
 
@@ -100,8 +105,65 @@ def _require_pytsk3():
     return pytsk3
 
 
+def _require_pyewf():
+    if pyewf is None:
+        raise ToolError(
+            "TOOL_MISSING",
+            "安装建议：pip install libewf-python（提供 E01/Ex01 读取）",
+            dependency="pyewf",
+        )
+    return pyewf
+
+
+def _is_ewf(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix in {".e01", ".ex01", ".e02", ".e03", ".e04", ".e05"}:
+        return True
+    try:
+        with path.open("rb") as handle:
+            return handle.read(8) == b"EVF\x09\x0d\x0a\xff\x00"
+    except OSError:
+        return False
+
+
+if pytsk3 is not None:
+
+    class _EwfImgInfo(pytsk3.Img_Info):
+        """pytsk3 image backed by a pyewf handle (no raw conversion/copy)."""
+
+        def __init__(self, ewf_handle: Any):
+            self._ewf_handle = ewf_handle
+            super().__init__(url="", type=pytsk3.TSK_IMG_TYPE_EXTERNAL)
+
+        def read(self, offset: int, size: int) -> bytes:
+            return self._ewf_handle.read_buffer_at_offset(size, offset)
+
+        def get_size(self) -> int:
+            return int(self._ewf_handle.media_size)
+
+else:  # pragma: no cover - only reached when pytsk3 is missing
+    _EwfImgInfo = None  # type: ignore[assignment,misc]
+
+
 def _open_image(path: Path):
     tsk = _require_pytsk3()
+    if _is_ewf(path):
+        ewf = _require_pyewf()
+        try:
+            segments = ewf.glob(str(path)) or [str(path)]
+            handle = ewf.handle()
+            handle.open(segments)
+            if _EwfImgInfo is None:  # pragma: no cover - defensive
+                raise ToolError("TOOL_MISSING", "pytsk3 不可用", dependency="pytsk3")
+            return _EwfImgInfo(handle)
+        except ToolError:
+            raise
+        except OSError as exc:
+            raise ToolError(
+                "BAD_ARGS",
+                f"无法打开 EWF 镜像: {path.name}: {exc}",
+                dependency="pyewf",
+            ) from exc
     try:
         return tsk.Img_Info(str(path))
     except OSError as exc:
@@ -549,6 +611,11 @@ def _carve_end(blob: Any, start: int, max_size: int, kind: str) -> int:
 
 async def disk_carve(params: DiskCarveParams, ctx: ToolContext) -> ToolOutput:
     path, key = resolve_input(ctx, pick_ref(params.evidence_id, params.id, params.path))
+    if _is_ewf(path):
+        raise ToolError(
+            "BAD_ARGS",
+            "EWF 是压缩容器，不能直接按字节雕刻；请先用 disk.extract 提取目标文件",
+        )
     if params.types:
         requested = [item.lower() for item in params.types]
         unknown = sorted(set(requested) - set(CARVE_SIGNATURES))

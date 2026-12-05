@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import mmap
 import re
@@ -167,7 +168,7 @@ async def hash_file(params: HashParams, ctx: ToolContext) -> ToolOutput:
     if not algorithms:
         raise ToolError("BAD_ARGS", "至少提供一种哈希算法")
     path, key = resolve_input(ctx, pick_ref(params.evidence_id, params.id, params.path))
-    hashes = hashlib_file(path, algorithms)
+    hashes = await asyncio.to_thread(hashlib_file, path, algorithms)
     return ToolOutput(
         data={
             "path": key,
@@ -295,7 +296,7 @@ def register(registry: ToolRegistry) -> None:
             handler=hash_file,
             read_only=True,
             pack="forensic",
-            timeout_sec=600,
+            timeout_sec=3600,
         )
     )
     registry.register(

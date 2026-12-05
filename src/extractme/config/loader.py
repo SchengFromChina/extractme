@@ -97,6 +97,34 @@ def write_config(config: AppConfig, path: Path) -> Path:
     return path
 
 
+def save_user_config(config: AppConfig, path: Path | None = None) -> Path:
+    """Persist an ``AppConfig`` to the user config file (or an explicit path)."""
+    return write_config(config, path or user_config_path())
+
+
+def load_user_config(path: Path | None = None) -> AppConfig:
+    """Load only the user config layer (no case overrides)."""
+    return load_config(user_path=path)
+
+
+def update_user_config(path: Path | None = None, **sections: Any) -> AppConfig:
+    """Merge sections into the user config and persist it.
+
+    Example: ``update_user_config(default={"worker": "local/qwen2.5"})``.
+    """
+    target = path or user_config_path()
+    config = load_user_config(target)
+    data = config.model_dump(mode="python")
+    for key, value in sections.items():
+        if isinstance(value, dict) and isinstance(data.get(key), dict):
+            data[key] = deep_merge(data[key], value)
+        else:
+            data[key] = value
+    updated = AppConfig.model_validate(data)
+    save_user_config(updated, target)
+    return updated
+
+
 def init_user_config(path: Path | None = None, *, force: bool = False) -> Path:
     target = path or user_config_path()
     if target.exists() and not force:

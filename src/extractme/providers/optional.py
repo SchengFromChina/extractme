@@ -13,7 +13,17 @@ from typing import Any
 import httpx
 
 from ..config.schema import ProviderConfig
-from .base import Capabilities, ChatRequest, Delta, Provider, ProviderError, Usage, estimate_cost
+from .base import (
+    Capabilities,
+    ChatRequest,
+    Delta,
+    Provider,
+    ProviderError,
+    Usage,
+    decode_tool_name,
+    encode_tool_name,
+    estimate_cost,
+)
 
 
 class OpenAIResponsesProvider:
@@ -35,7 +45,7 @@ class OpenAIResponsesProvider:
             payload["tools"] = [
                 {
                     "type": "function",
-                    "name": t.name,
+                    "name": encode_tool_name(t.name),
                     "description": t.description,
                     "parameters": t.parameters,
                 }
@@ -76,14 +86,14 @@ class OpenAIResponsesProvider:
                         item = event.get("item") or {}
                         if item.get("type") == "function_call":
                             calls[item.get("id", "")] = {
-                                "name": item.get("name", ""),
+                                "name": decode_tool_name(str(item.get("name", ""))),
                                 "arguments": "",
                             }
                             yield Delta(
                                 type="tool_call",
                                 tool_index=len(calls) - 1,
                                 tool_id=item.get("id", ""),
-                                tool_name=item.get("name", ""),
+                                tool_name=decode_tool_name(str(item.get("name", ""))),
                             )
                     elif etype == "response.function_call_arguments.delta":
                         call_id = event.get("item_id", "")
@@ -153,7 +163,14 @@ class AnthropicProvider:
                         args = json.loads(call.arguments or "{}")
                     except json.JSONDecodeError:
                         args = {}
-                    blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": args})
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": call.id,
+                            "name": encode_tool_name(call.name),
+                            "input": args,
+                        }
+                    )
                 messages.append({"role": "assistant", "content": blocks})
             else:
                 messages.append({"role": message.role, "content": message.content})
@@ -167,7 +184,11 @@ class AnthropicProvider:
             payload["system"] = system
         if req.tools:
             payload["tools"] = [
-                {"name": t.name, "description": t.description, "input_schema": t.parameters}
+                {
+                    "name": encode_tool_name(t.name),
+                    "description": t.description,
+                    "input_schema": t.parameters,
+                }
                 for t in req.tools
             ]
         return payload
@@ -200,12 +221,15 @@ class AnthropicProvider:
                         block = event.get("content_block") or {}
                         if block.get("type") == "tool_use":
                             idx = int(event.get("index", 0))
-                            tool_blocks[idx] = {"id": block.get("id", ""), "name": block.get("name", "")}
+                            tool_blocks[idx] = {
+                                "id": block.get("id", ""),
+                                "name": decode_tool_name(str(block.get("name", ""))),
+                            }
                             yield Delta(
                                 type="tool_call",
                                 tool_index=idx,
                                 tool_id=block.get("id", ""),
-                                tool_name=block.get("name", ""),
+                                tool_name=decode_tool_name(str(block.get("name", ""))),
                             )
                     elif etype == "content_block_delta":
                         delta = event.get("delta") or {}

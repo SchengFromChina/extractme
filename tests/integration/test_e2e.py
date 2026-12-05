@@ -40,6 +40,14 @@ async def test_end_to_end_branch_prune_rollback(tmp_path):
     orch = Orchestrator(paths.root, config=config, providers=providers, auto_confirm=True)
     await orch.ensure_plan("branch test")
     root = orch.tree.get(orch.tree.root)
+    assert len(root.children) == 1, "plan steps must be chained, not flat siblings"
+    chain = []
+    current = orch.tree.children_of(root.id)[0]
+    while current is not None:
+        chain.append(current.id)
+        children = orch.tree.children_of(current.id)
+        current = children[0] if children else None
+    assert len(chain) >= 2
     first = orch.tree.children_of(root.id)[0]
     branch = orch.tree.add_branch(first.id, hypothesis="alternate", budget_tokens=30000)
     # A branch can be pruned when another live sibling remains.

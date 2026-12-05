@@ -233,6 +233,11 @@ class AgentRunner:
             result.error = "MAX_STEPS"
         if result.error and not result.final_text:
             result.ok = False
+        # A worker that never managed to execute a single tool has not
+        # produced evidence, even if the model wrote a plausible summary.
+        if result.ok and result.tool_fail > 0 and result.tool_ok == 0:
+            result.ok = False
+            result.error = "TOOL_FAILED"
         self._emit(
             "agent.finish",
             {

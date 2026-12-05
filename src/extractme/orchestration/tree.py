@@ -385,11 +385,23 @@ class TreeService:
         return [node for node in self.nodes.values() if not node.pruned and node.state not in {"cancelled", "superseded"}]
 
     def runnable(self) -> list[TreeNode]:
-        return [
-            node
-            for node in self.nodes.values()
-            if node.state == "pending" and not node.pruned
-        ]
+        """Pending nodes whose parent has finished (or is the root coordinator).
+
+        Plan steps are chained, so a step must not start before its parent has
+        reached a terminal state.  Sibling branches under a failed node are
+        still allowed to run.  Children of the root are always eligible while
+        the root is coordinating, which preserves the old flat-plan behaviour.
+        """
+
+        ready: list[TreeNode] = []
+        terminal = {"committed", "failed", "cancelled", "superseded"}
+        for node in self.nodes.values():
+            if node.state != "pending" or node.pruned:
+                continue
+            parent = self.nodes.get(node.parent or "")
+            if parent is None or parent.id == self.root or parent.state in terminal:
+                ready.append(node)
+        return ready
 
     def completed(self) -> bool:
         return not any(node.state in {"pending", "running", "paused", "waiting_input", "evaluating"} for node in self.nodes.values())

@@ -2,11 +2,77 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 Role = Literal["system", "user", "assistant", "tool"]
+
+_HEX = frozenset("0123456789abcdefABCDEF")
+_ALLOWED_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def encode_tool_name(name: str) -> str:
+    """Return a provider-safe function name.
+
+    OpenAI-compatible APIs only accept ``[A-Za-z0-9_-]``.  ExtractMe uses
+    dotted names internally (``evidence.add``, ``mcp.server.tool``), so dots
+    become ``__`` and every other disallowed character is escaped as
+    ``_uXXXX``.  The mapping is reversible; ``decode_tool_name`` restores the
+    internal name used by the tool registry.
+    """
+
+    out: list[str] = []
+    for char in str(name):
+        if char == ".":
+            out.append("__")
+        elif char.isascii() and (char.isalnum() or char == "-"):
+            out.append(char)
+        elif char == "_":
+            out.append("_u005f")
+        else:
+            out.append(f"_u{ord(char):04x}")
+    encoded = "".join(out) or "tool"
+    # A provider may cap names at 64 characters; keep a stable prefix and a
+    # short digest so the name remains usable (the digest is not decoded).
+    if len(encoded) > 64:
+        import hashlib
+
+        digest = hashlib.sha1(encoded.encode("utf-8")).hexdigest()[:10]
+        encoded = f"{encoded[:53]}_{digest}"
+    return encoded
+
+
+def decode_tool_name(name: str) -> str:
+    """Reverse :func:`encode_tool_name` (tolerates already-internal names)."""
+
+    value = str(name)
+    out: list[str] = []
+    index = 0
+    while index < len(value):
+        if value.startswith("__", index):
+            out.append(".")
+            index += 2
+        elif (
+            value.startswith("_u", index)
+            and index + 6 <= len(value)
+            and all(char in _HEX for char in value[index + 2 : index + 6])
+        ):
+            out.append(chr(int(value[index + 2 : index + 6], 16)))
+            index += 6
+        else:
+            out.append(value[index])
+            index += 1
+    return "".join(out)
+
+
+def provider_safe_name(name: str) -> str:
+    """Best-effort sanitiser for callers that only need a valid wire name."""
+
+    if _ALLOWED_NAME.fullmatch(str(name)):
+        return str(name)
+    return encode_tool_name(name)
 
 
 @dataclass(slots=True)
@@ -19,7 +85,7 @@ class ToolCall:
         return {
             "id": self.id,
             "type": "function",
-            "function": {"name": self.name, "arguments": self.arguments},
+            "function": {"name": encode_tool_name(self.name), "arguments": self.arguments},
         }
 
 
@@ -43,7 +109,7 @@ class ChatMessage:
         else:
             data["content"] = self.content
         if self.name:
-            data["name"] = self.name
+            data["name"] = encode_tool_name(self.name)
         return data
 
 
@@ -57,7 +123,7 @@ class ToolSchema:
         return {
             "type": "function",
             "function": {
-                "name": self.name,
+                "name": encode_tool_name(self.name),
                 "description": self.description,
                 "parameters": self.parameters,
             },

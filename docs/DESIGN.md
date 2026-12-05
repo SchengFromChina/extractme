@@ -247,6 +247,7 @@ ExtractMe 是一个面向电子取证的终端智能体：
 | `h` | 剪枝节点显示切换 |
 | `P` | Agent/OS 进程树切换 |
 | `Tab` | 面板切换 |
+| `Shift+Tab` | Agents 与模型面板 |
 | `/` | 命令面板 |
 | `Ctrl+P` | 命令面板（同 `/`） |
 | `Ctrl+F` | 搜索节点/日志 |
@@ -262,10 +263,14 @@ ExtractMe 是一个面向电子取证的终端智能体：
 5. **评分**：rubric 分项、与兄弟分支对比、Reviewer 理由。
 6. **日志**：该节点的完整事件流。
 
-### 3.6 空状态与错误
+### 3.6 首页与空状态
 
-- 无案件：显示「新建案件 / 打开案件」两个大按钮，鼠标可点。
-- Provider 未配置：HeaderBar 红色提示，点击打开配置向导。
+- `extractme` 无参数、`extractme tui` 无 `--case` 时进入首页：块状 `EXTRACTME` 标志、目标输入框、Build/模型/Provider 行、工作目录与快捷键页脚。
+- 首页输入直接目标：当前目录有 `case.toml` 则打开；`cases/` 下只有一个案件则打开；多个案件弹出选择器；没有案件则创建 `cases/CASE-YYYY-NNN` 并开始分析。
+- 输入 `/` 弹出命令补全（`/case /new /dir /mcp /api /model /config /doctor /init /fake /audit /report /help /clear /quit`），`↑↓` 选择、`Tab` 补全、`Enter` 执行。
+- `Shift+Tab` 打开 Agents/模型面板；`Ctrl+P` 打开命令面板。
+- 无案件时不再显示旧版两个大按钮；首页底部保留小型「打开案件 / 新建案件」快捷入口。
+- Provider 未配置：首页 Build 行红色提示；提交目标时打开 `/api` 面板，配置完成后自动继续。
 - 工具缺失：节点内黄色警告，`doctor` 提供安装建议。
 - 崩溃恢复：启动时检测未完成案件，提示「继续 / 回放 / 归档」。
 
@@ -1113,8 +1118,9 @@ timeout_sec = 120
 
 ### 9.3 密钥
 
-- 只从环境变量或系统钥匙串读取；`api_key_env` 指定变量名。
-- 配置向导可写入钥匙串（Windows Credential Manager / macOS Keychain / Secret Service）。
+- 优先从环境变量读取，其次系统钥匙串；`api_key_env` 指定变量名。
+- 配置向导（首页 `/api`）可写入钥匙串（Windows Credential Manager / macOS Keychain / Secret Service）。
+- 未安装钥匙串时，配置向导写入用户级 `secrets.toml`（权限尽量收紧为 `0600`，位于用户配置目录，不在案件目录）；审计与案件文件均不记录 Key。
 - 日志、审计、报告一律脱敏；错误信息中 Key 替换为 `***`。
 
 ---
@@ -1141,13 +1147,16 @@ timeout_sec = 120
 ## 11. CLI
 
 ```bash
-extractme init [DIR]                     # 初始化项目/配置
-extractme case new --name CASE-2026-014  # 新建案件
+extractme                                 # 无参数：启动首页
+extractme .                               # 在指定目录启动首页
+extractme home [--dir DIR] [--fake]       # 显式启动首页
+extractme init [DIR]                      # 初始化项目/配置
+extractme case new --name CASE-2026-014   # 新建案件
 extractme case list
-extractme tui [--case PATH]              # 启动 TUI
-extractme run "目标" --case PATH         # 无头模式
-extractme replay CASE/audit/events.jsonl # 回放
-extractme doctor [--install]             # 环境检查/安装建议
+extractme tui [--case PATH] [--dir DIR]   # 启动 TUI；无 --case 时进入首页
+extractme run "目标" --case PATH          # 无头模式
+extractme replay CASE/audit/events.jsonl  # 回放
+extractme doctor [--install]              # 环境检查/安装建议
 extractme mcp serve [--transport stdio|http]
 extractme report CASE --format md|html
 extractme audit verify CASE

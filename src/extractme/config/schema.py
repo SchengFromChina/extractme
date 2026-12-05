@@ -14,6 +14,8 @@ class AppSection(BaseModel):
     timezone: str = "UTC"
     data_dir: str = ""
     log_level: str = "INFO"
+    last_dir: str = ""
+    recent_cases: list[str] = Field(default_factory=list)
 
 
 class ModelRoles(BaseModel):

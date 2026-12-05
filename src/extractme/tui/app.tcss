@@ -95,27 +95,195 @@ TabbedContent Tab {
     padding: 0 1;
 }
 
-#empty {
+/* ------------------------------------------------------------ home screen */
+#home {
+    height: 1fr;
+    background: #0b0d10;
+    padding: 0 2;
+}
+
+#home-body {
     height: 1fr;
     align: center middle;
 }
 
-#empty-title {
-    width: auto;
+#home-logo {
+    width: 100%;
     height: auto;
     text-align: center;
-    content-align: center middle;
-    color: $text;
-    padding: 2 4;
+    color: #e5e7eb;
 }
 
-#empty-actions {
+#home-subtitle {
+    width: 100%;
+    height: auto;
+    text-align: center;
+    color: #8b949e;
+    margin-top: 1;
+}
+
+#home-prompt {
+    width: 90%;
+    max-width: 104;
+    min-width: 30;
+    height: auto;
+    margin-top: 2;
+    padding: 1 1;
+    background: #11151b;
+    border-left: thick #7aa2f7;
+}
+
+#home-input {
+    border: none;
+    background: transparent;
+    height: 1;
+    padding: 0 1;
+}
+
+#home-input:focus {
+    border: none;
+}
+
+#home-build {
+    height: auto;
+    color: #6b7280;
+    padding: 0 1;
+    margin-top: 1;
+}
+
+#home-suggestions {
+    width: 90%;
+    max-width: 104;
+    height: auto;
+    max-height: 9;
+    margin-top: 0;
+    background: #11151b;
+    border: none;
+}
+
+#home-suggestions:focus {
+    border: none;
+}
+
+#home-quick-actions {
+    width: 90%;
+    max-width: 104;
     height: 3;
-    align: center middle;
+    align-horizontal: center;
+    margin-top: 1;
 }
 
-#empty-actions Button {
+.home-action {
+    min-width: 12;
     margin: 0 1;
+}
+
+#home-footer {
+    height: 1;
+    dock: bottom;
+    padding: 0 1;
+    background: #0b0d10;
+}
+
+#home-cwd {
+    width: 1fr;
+    color: #6b7280;
+    text-overflow: ellipsis;
+}
+
+#home-keys {
+    width: auto;
+    color: #6b7280;
+}
+
+/* --------------------------------------------------------------- settings */
+AgentsScreen, ProviderScreen, ProviderFormScreen, McpServersScreen,
+McpServerFormScreen, ConfigScreen, DoctorScreen, CasePickerScreen {
+    align: center middle;
+    background: $background 70%;
+}
+
+.settings {
+    width: 90%;
+    max-width: 100;
+    height: 90%;
+    padding: 1 2;
+    background: $surface;
+    border: thick $primary;
+}
+
+.settings.form {
+    height: 90%;
+}
+
+.scroll-body {
+    height: 1fr;
+}
+
+.settings-body {
+    height: 1fr;
+}
+
+.settings .modal-title {
+    margin-bottom: 1;
+}
+
+.settings .modal-body {
+    margin-bottom: 1;
+}
+
+.settings Input {
+    height: 3;
+}
+
+.settings Select {
+    width: 100%;
+    margin-bottom: 1;
+}
+
+.settings Checkbox {
+    margin: 0 0 1 0;
+}
+
+.settings OptionList {
+    height: auto;
+    max-height: 12;
+    margin-bottom: 1;
+}
+
+.form-label {
+    color: #93c5fd;
+    margin-top: 1;
+}
+
+.case-picker {
+    width: 92%;
+    max-width: 104;
+    height: 80%;
+    padding: 1 2;
+    background: $surface;
+    border: thick $primary;
+}
+
+#case-search {
+    height: 3;
+    margin-bottom: 1;
+}
+
+#case-options {
+    height: 1fr;
+    margin-bottom: 1;
+}
+
+.doctor {
+    width: 90%;
+    max-width: 110;
+    height: 82%;
+}
+
+#doctor-table {
+    height: auto;
+    margin-bottom: 1;
 }
 
 ConfirmScreen, PromptScreen, ContextMenu, CommandPalette, HelpScreen {

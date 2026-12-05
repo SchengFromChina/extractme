@@ -27,7 +27,7 @@ async def test_tui_smoke_and_fake_run(tmp_path):
         await pilot.pause()
         # Mouse: click selects the root, double-click focuses it, Escape returns.
         root_box = app.canvas._layout.boxes["N001"]
-        click_at = (root_box.x + 5, 1 + root_box.y - app.canvas.scroll_y + 2)
+        click_at = (root_box.x + 5, 1 + root_box.y - app.canvas.view_y + 2)
         await pilot.click("#canvas", offset=click_at)
         await pilot.double_click("#canvas", offset=click_at)
         await pilot.pause()
@@ -55,4 +55,4 @@ async def test_tui_empty_case(tmp_path):
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         assert app.orchestrator is None
-        assert app.query_one("#empty")
+        assert app.query_one("#home")

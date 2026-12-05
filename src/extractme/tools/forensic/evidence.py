@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -19,6 +20,10 @@ class EvidenceAddParams(BaseModel):
     path: str = Field(description="待登记文件的路径（可绝对路径；相对路径按 work/ 解析）")
     kind: str | None = Field(None, description="覆盖自动识别的格式，如 raw/ewf/evtx/registry")
     note: str = Field("", description="证据备注")
+    external: bool = Field(
+        False,
+        description="原位只读引用，不复制镜像；适合 46GB 级 E01 且源盘空间不足的情况",
+    )
 
 
 async def evidence_add(params: EvidenceAddParams, ctx: ToolContext) -> ToolOutput:
@@ -32,7 +37,13 @@ async def evidence_add(params: EvidenceAddParams, ctx: ToolContext) -> ToolOutpu
             raw = (ctx.paths.work / raw).resolve(strict=False)
     if not raw.is_file():
         raise ToolError("NOT_FOUND", f"待登记文件不存在: {params.path}")
-    record = service.add(raw, kind=params.kind, note=params.note)
+    record = await asyncio.to_thread(
+        service.add,
+        raw,
+        kind=params.kind,
+        note=params.note,
+        external=params.external,
+    )
     return ToolOutput(data=record.to_dict())
 
 
@@ -48,7 +59,7 @@ async def evidence_verify(params: EvidenceVerifyParams, ctx: ToolContext) -> Too
     if not ref:
         raise ToolError("BAD_ARGS", "必须提供证据 id")
     try:
-        result = service.verify(ref, full=params.full)
+        result = await asyncio.to_thread(service.verify, ref, full=params.full)
     except KeyError as exc:
         raise ToolError("NOT_FOUND", str(exc)) from exc
     return ToolOutput(data=result, warnings=[] if result.get("ok") else [result.get("error", "校验失败")])
@@ -68,12 +79,12 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         ToolSpec(
             name="evidence.add",
-            description="登记证据文件：复制入 evidence/、计算 SHA-256、识别格式并写入案件清单。",
+            description="登记证据文件并计算 SHA-256、识别格式、写入案件清单。默认复制入 evidence/；external=true 时原位只读引用，不复制镜像。",
             params=EvidenceAddParams,
             handler=evidence_add,
             read_only=False,
             pack="forensic",
-            timeout_sec=300,
+            timeout_sec=3600,
         )
     )
     registry.register(
@@ -84,7 +95,7 @@ def register(registry: ToolRegistry) -> None:
             handler=evidence_verify,
             read_only=False,
             pack="forensic",
-            timeout_sec=300,
+            timeout_sec=3600,
         )
     )
     registry.register(

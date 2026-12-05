@@ -257,6 +257,34 @@ rule DemoMarker : test {
     assert result["artifacts"][0]["path"].startswith("work/exports/B0/yara/")
 
 
+async def test_evidence_external_reference_does_not_copy(ctx: ToolContext, tmp_path) -> None:
+    source = tmp_path / "outside" / "PC.E01"
+    source.parent.mkdir(parents=True)
+    payload = b"EVF\x09\x0d\x0a\xff\x00" + b"external evidence" * 32
+    source.write_bytes(payload)
+    before = {path.name for path in ctx.paths.evidence.iterdir()}
+    record = ctx.evidence.add(source, external=True, note="external")
+    after = {path.name for path in ctx.paths.evidence.iterdir()}
+    assert record.external is True
+    assert record.path == str(source.resolve())
+    assert before == after
+    assert ctx.evidence.path_of(record.id) == source.resolve()
+    assert ctx.evidence.verify(record.id, full=True)["ok"] is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions are Windows-only")
+async def test_evidence_external_ascii_alias_for_non_ascii_path(ctx: ToolContext, tmp_path) -> None:
+    source = tmp_path / "\u5916\u90e8" / "PC.E01"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"EVF\x09\x0d\x0a\xff\x00" + b"external" * 16)
+    record = ctx.evidence.add(source, external=True)
+    assert record.external is True
+    assert record.access_path
+    assert record.access_path.isascii()
+    assert Path(record.access_path).is_file()
+    assert ctx.evidence.verify(record.id, full=True)["ok"] is True
+
+
 async def test_evidence_add_verify_list(registry: ToolRegistry, ctx: ToolContext, tmp_path) -> None:
     source = tmp_path / "chain-of-custody.bin"
     payload = b"evidence source bytes" * 10

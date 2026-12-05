@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shlex
+import subprocess
+import sys
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -10,19 +14,26 @@ from typing import Any
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
+from textual.geometry import Offset
+from textual.screen import Screen
+from textual.widget import Widget
 from textual.widgets import Input
 
-from ..case import create_case
-from ..config.loader import load_case
-from ..config.secrets import resolve_api_key
+from .. import __version__
+from ..case import CASE_ID_RE, create_case, list_cases, next_case_id
+from ..config.loader import init_user_config, load_config, user_config_path, write_config
+from ..config.schema import AppConfig
+from ..config.secrets import resolve_api_key, secrets_path
+from ..mcp.manager import McpManager
 from ..orchestration.orchestrator import Orchestrator, RunResult
 from ..orchestration.tree_ops import PruneOp, ReviewPayload, TreeOpError
 from .canvas import TreeCanvas
+from .home import CasePickerScreen, HomeInput, HomeView
+from .settings import AgentsScreen, ConfigScreen, DoctorScreen, McpServersScreen, ProviderScreen
 from .widgets import (
     CommandPalette,
     ConfirmScreen,
     ContextMenu,
-    EmptyState,
     EventPane,
     HeaderBar,
     HelpScreen,
@@ -33,10 +44,29 @@ from .widgets import (
 )
 
 
+class ExtractMeScreen(Screen[None]):
+    """Default screen that ignores stale compositor hits.
+
+    ``App.recompose`` (used when a case is opened) detaches the home widgets,
+    but Textual's compositor keeps the old hit-test map until the next layout.
+    A mouse-down in that window makes ``Screen._forward_event`` start a text
+    selection on an already detached widget and dereference its ``None``
+    parent, crashing the app.  Returning no hit for detached widgets keeps
+    those stale mouse events harmless.  See Textualize/textual#6643.
+    """
+
+    def get_widget_and_offset_at(self, x: int, y: int) -> tuple[Widget | None, Offset | None]:
+        widget, offset = super().get_widget_and_offset_at(x, y)
+        if widget is not None and not widget.is_attached:
+            return None, None
+        return widget, offset
+
+
 class ExtractMeApp(App[None]):
     CSS_PATH = "app.tcss"
     TITLE = "ExtractMe"
     SUB_TITLE = "电子取证智能体"
+    ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
         Binding("up", "move_up", "上移", show=False),
         Binding("down", "move_down", "下移", show=False),
@@ -54,6 +84,7 @@ class ExtractMeApp(App[None]):
         Binding("tab", "cycle_panel", "面板", show=False),
         Binding("slash", "palette", "命令", show=False),
         Binding("ctrl+p", "palette", "命令", show=False),
+        Binding("shift+tab", "agents", "Agents", show=False, priority=True),
         Binding("ctrl+f", "search", "搜索", show=False),
         Binding("ctrl+l", "clear_events", "清屏", show=False),
         Binding("s", "report", "报告", show=False),
@@ -63,11 +94,29 @@ class ExtractMeApp(App[None]):
         Binding("question_mark", "help", "帮助", show=False),
     ]
 
-    def __init__(self, case_dir: Path | str | None = None, *, goal: str = "", fake: bool = False):
+    def __init__(
+        self,
+        case_dir: Path | str | None = None,
+        *,
+        goal: str = "",
+        fake: bool = False,
+        home_dir: Path | str | None = None,
+        user_path: Path | str | None = None,
+        secrets_file: Path | str | None = None,
+    ):
         super().__init__()
         self.case_dir = Path(case_dir).expanduser().resolve() if case_dir else None
         self.goal = goal
-        self.fake = fake or bool(__import__("os").environ.get("EXTRACTME_FAKE"))
+        self.fake = fake or bool(os.environ.get("EXTRACTME_FAKE"))
+        self.user_path = Path(user_path).expanduser().resolve() if user_path else user_config_path()
+        self.secrets_file = (
+            Path(secrets_file).expanduser().resolve() if secrets_file else secrets_path()
+        )
+        self.home_dir = Path(home_dir).expanduser().resolve() if home_dir else Path.cwd().resolve()
+        if self.home_dir.is_file():
+            self.home_dir = self.home_dir.parent
+        self._home_config: AppConfig | None = None
+        self._load_home_config(explicit_home=home_dir is not None)
         self.orchestrator: Orchestrator | None = None
         self.error: str | None = None
         self.auto_confirm = False
@@ -76,6 +125,7 @@ class ExtractMeApp(App[None]):
         self._tick = 0
         self._run_task: asyncio.Task[RunResult | None] | None = None
         self._pending_run: str | None = goal or None
+        self._pending_home_prompt: str | None = None
         self.canvas: TreeCanvas | None = None
         self.inspector: Inspector | None = None
         self.events_pane: EventPane | None = None
@@ -85,44 +135,88 @@ class ExtractMeApp(App[None]):
             except Exception as exc:
                 self.error = f"{type(exc).__name__}: {exc}"
 
+    def _load_home_config(self, *, explicit_home: bool = False) -> None:
+        try:
+            config = load_config(user_path=self.user_path)
+        except Exception:
+            config = AppConfig()
+        self._home_config = config
+        if not explicit_home:
+            cwd = Path.cwd().resolve()
+            looks_like_project = (cwd / "cases").exists() or (cwd / "case.toml").exists()
+            raw = config.app.last_dir
+            if raw and not looks_like_project:
+                candidate = Path(raw).expanduser()
+                if candidate.is_dir():
+                    self.home_dir = candidate.resolve()
+            else:
+                self.home_dir = cwd
+
+    def _user_config(self) -> AppConfig:
+        try:
+            config = load_config(user_path=self.user_path)
+        except Exception:
+            config = self._home_config or AppConfig()
+        self._home_config = config
+        return config
+
+    def _current_config(self) -> AppConfig:
+        if self.orchestrator is not None:
+            return self.orchestrator.config
+        return self._home_config or AppConfig()
+
     def _make_orchestrator(self, case_dir: Path) -> Orchestrator:
+        config = load_config(case_dir, user_path=self.user_path)
         if self.fake:
             from ..providers.demo import demo_registry
 
-            _, config = load_case(case_dir)
             fake_config, providers = demo_registry(config)
             return Orchestrator(case_dir, config=fake_config, providers=providers, confirm=self._confirm_async)
-        return Orchestrator(case_dir, confirm=self._confirm_async)
+        return Orchestrator(case_dir, config=config, confirm=self._confirm_async)
+
+    def get_default_screen(self) -> Screen[None]:
+        return ExtractMeScreen(id="_default")
 
     # ------------------------------------------------------------- compose
     def compose(self) -> ComposeResult:
-        yield HeaderBar(id="header")
         if self.orchestrator is None:
-            yield EmptyState(id="empty")
-        else:
-            with Horizontal(id="main"):
-                yield TreeCanvas(
-                    self.orchestrator.tree,
-                    config=self.orchestrator.config,
-                    compact=self.orchestrator.config.tui.compact,
-                    show_pruned=self.orchestrator.config.tui.show_pruned,
-                    id="canvas",
-                )
-                yield Splitter("vertical", id="vsplit")
-                yield Inspector(id="inspector")
-            yield Splitter("horizontal", id="hsplit")
-            yield EventPane(id="events")
+            yield HomeView(id="home")
+            return
+        yield HeaderBar(id="header")
+        with Horizontal(id="main"):
+            yield TreeCanvas(
+                self.orchestrator.tree,
+                config=self.orchestrator.config,
+                compact=self.orchestrator.config.tui.compact,
+                show_pruned=self.orchestrator.config.tui.show_pruned,
+                id="canvas",
+            )
+            yield Splitter("vertical", id="vsplit")
+            yield Inspector(id="inspector")
+        yield Splitter("horizontal", id="hsplit")
+        yield EventPane(id="events")
         yield StatusBar(id="status")
 
     def on_mount(self) -> None:
+        try:
+            self.theme = "textual-dark"
+        except Exception:
+            pass
         self.set_interval(0.1, self._poll)
         if self.orchestrator is not None:
             self._after_load()
         else:
-            self.query_one("#header", HeaderBar).update_view(
-                "CASE-—", "未打开案件", "-", 0, 0.0, "-", False, self.error or "请打开案件"
-            )
-            self.query_one("#status", StatusBar).update_view(0, 0, 0, True, False)
+            if self.error:
+                self.notify(f"打开案件失败: {self.error}", severity="error")
+            self._refresh_home()
+            try:
+                self.query_one("#home-input", HomeInput).focus()
+            except Exception:
+                pass
+            if self.goal:
+                goal = self.goal
+                self.goal = ""
+                asyncio.create_task(self.submit_home_prompt(goal))
 
     def _after_load(self) -> None:
         if self.orchestrator is None:
@@ -152,6 +246,31 @@ class ExtractMeApp(App[None]):
             goal = self._pending_run
             self._pending_run = None
             self._run_task = asyncio.create_task(self._run_goal(goal))
+
+    def _refresh_home(self) -> None:
+        try:
+            home = self.query_one("#home", HomeView)
+        except Exception:
+            return
+        config = self._current_config()
+        provider, model = config.model_for("worker")
+        warning = "" if self.fake or self._provider_ready() else "未配置 Key"
+        home.set_status(
+            version=__version__,
+            provider=provider,
+            model=model,
+            cwd=self.home_dir,
+            fake=self.fake,
+            warning=warning,
+        )
+
+    def _focus_home_input(self) -> None:
+        if self.orchestrator is not None:
+            return
+        try:
+            self.query_one("#home-input", HomeInput).focus()
+        except Exception:
+            pass
 
     # -------------------------------------------------------------- polling
     def _poll(self) -> None:
@@ -229,7 +348,7 @@ class ExtractMeApp(App[None]):
             provider = self.orchestrator.config.provider(provider_name)
         except KeyError:
             return f"Provider {provider_name} 未配置"
-        if resolve_api_key(provider_name, provider):
+        if resolve_api_key(provider_name, provider, secrets_file=self.secrets_file):
             return ""
         if "127.0.0.1" in provider.base_url or "localhost" in provider.base_url:
             return ""
@@ -263,28 +382,52 @@ class ExtractMeApp(App[None]):
         return isinstance(self.focused, Input)
 
     def action_move_up(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
+        if self.orchestrator is None:
+            try:
+                self.query_one("#home", HomeView)._move_suggestion(-1)
+            except Exception:
+                pass
+            return
         if not self._focused_input() and self.canvas is not None:
             self.canvas.move_selection(0, -1)
 
     def action_move_down(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
+        if self.orchestrator is None:
+            try:
+                self.query_one("#home", HomeView)._move_suggestion(1)
+            except Exception:
+                pass
+            return
         if not self._focused_input() and self.canvas is not None:
             self.canvas.move_selection(0, 1)
 
     def action_move_left(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if not self._focused_input() and self.canvas is not None:
             self.canvas.move_selection(-1, 0)
 
     def action_move_right(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if not self._focused_input() and self.canvas is not None:
             self.canvas.move_selection(1, 0)
 
     def action_inspect(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.inspector is None:
             return
         self.inspector.focus()
         self.inspector.show(self.canvas.selected if self.canvas else None)
 
     def action_cycle_panel(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.canvas is None or self.inspector is None or self.events_pane is None:
             return
         order = [self.canvas, self.inspector, self.events_pane]
@@ -295,22 +438,34 @@ class ExtractMeApp(App[None]):
         order[(current + 1) % len(order)].focus()
 
     def action_focus_node(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.canvas is not None:
             self.canvas.action_focus()
             self._update_chrome()
 
     def action_go_back(self) -> None:
-        if isinstance(self.screen, (ConfirmScreen, PromptScreen, ContextMenu, CommandPalette, HelpScreen)):
+        if len(self.screen_stack) > 1:
+            return
+        if self.orchestrator is None:
+            try:
+                self.query_one("#home", HomeView)._dismiss_suggestions_or_clear()
+            except Exception:
+                pass
             return
         if self.canvas is not None:
             self.canvas.action_unfocus()
         self._update_chrome()
 
     def action_toggle_pruned(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.canvas is not None:
             self.canvas.action_toggle_pruned()
 
     def action_toggle_process(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.canvas is not None:
             self.canvas.action_toggle_process()
 
@@ -320,6 +475,8 @@ class ExtractMeApp(App[None]):
         return self.canvas.node(self.canvas.selected)
 
     async def action_add_branch(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         node = self._selected_node()
         if node is None or self.orchestrator is None:
             return
@@ -344,6 +501,8 @@ class ExtractMeApp(App[None]):
             self.notify(f"加分支失败: {exc}", severity="error")
 
     async def action_cancel_branch(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         node = self._selected_node()
         if node is None or self.orchestrator is None:
             return
@@ -361,6 +520,8 @@ class ExtractMeApp(App[None]):
         self.notify(f"{node.id} 已请求中断")
 
     async def action_rollback(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         node = self._selected_node()
         if node is None or self.orchestrator is None:
             return
@@ -387,6 +548,8 @@ class ExtractMeApp(App[None]):
         self.canvas.refresh_data()
 
     async def action_pause(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         node = self._selected_node()
         if node is None or self.orchestrator is None:
             return
@@ -399,6 +562,8 @@ class ExtractMeApp(App[None]):
         self.canvas.refresh_data()
 
     async def action_prune(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         node = self._selected_node()
         if node is None or self.orchestrator is None:
             return
@@ -418,6 +583,8 @@ class ExtractMeApp(App[None]):
         self.canvas.refresh_data()
 
     async def action_review(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.orchestrator is None:
             return
         try:
@@ -437,6 +604,8 @@ class ExtractMeApp(App[None]):
             self.notify(f"评审失败: {exc}", severity="error")
 
     async def action_report(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.orchestrator is None:
             return
         if not await self._confirm_async("final_report", {"case": self.orchestrator.case.id}):
@@ -451,6 +620,8 @@ class ExtractMeApp(App[None]):
             self.notify(f"报告生成失败: {exc}", severity="error")
 
     async def action_run_goal(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.orchestrator is None:
             self.notify("请先打开案件", severity="warning")
             return
@@ -481,13 +652,22 @@ class ExtractMeApp(App[None]):
             return None
 
     def action_palette(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
+        commands = CommandPalette.HOME_COMMANDS if self.orchestrator is None else None
+
         def done(command: str | None) -> None:
             if command:
                 asyncio.create_task(self._run_command(command))
+            else:
+                self._focus_home_input()
 
-        self.push_screen(CommandPalette(), done)
+        self.push_screen(CommandPalette(commands), done)
 
     async def _run_command(self, command: str) -> None:
+        if command.startswith("home:"):
+            await self._run_home_command(command.removeprefix("home:"), [])
+            return
         mapping = {
             "run": self.action_run_goal,
             "review": self.action_review,
@@ -511,7 +691,506 @@ class ExtractMeApp(App[None]):
             if asyncio.iscoroutine(result):
                 await result
 
+    def action_agents(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
+
+        def done(result: tuple[str, str] | None) -> None:
+            self._focus_home_input()
+            if result:
+                asyncio.create_task(self._apply_model_choice(*result))
+
+        self.push_screen(AgentsScreen(self._user_config()), done)
+
+    async def _apply_model_choice(self, role: str, value: str) -> None:
+        config = self._user_config()
+        setattr(config.default, role, value)
+        try:
+            write_config(config, self.user_path)
+        except Exception as exc:
+            self.notify(f"保存模型配置失败: {exc}", severity="error")
+            return
+        self._home_config = config
+        await self._apply_config_to_session()
+        self.notify(f"{role} 模型已保存为 {value}（用户配置）")
+
+    async def _run_home_command(self, name: str, args: list[str]) -> None:
+        aliases = {
+            "open": "case",
+            "cd": "dir",
+            "key": "api",
+            "keys": "api",
+            "auth": "api",
+            "login": "api",
+            "connect": "api",
+            "provider": "api",
+            "providers": "api",
+            "models": "model",
+            "agents": "model",
+            "?": "help",
+        }
+        name = aliases.get(name, name)
+        if name == "help":
+            self.action_help()
+            return
+        if name == "version":
+            self.notify(f"ExtractMe {__version__}")
+            return
+        if name == "clear":
+            try:
+                self.query_one("#home-input", HomeInput).value = ""
+            except Exception:
+                pass
+            return
+        if name == "quit":
+            await self.action_quit()
+            return
+        if name == "case":
+            if args:
+                target = self._find_case(args[0])
+                if target is None:
+                    self.notify(f"找不到案件：{args[0]}", severity="error")
+                    return
+                await self._load_case(target)
+                return
+
+            def picked(result: str | None) -> None:
+                self._focus_home_input()
+                if result == "__new__":
+                    asyncio.create_task(self._new_case_interactive())
+                elif result:
+                    asyncio.create_task(self._load_case(Path(result)))
+
+            config = self._user_config()
+            self.push_screen(
+                CasePickerScreen(self._cases_base(), recent=config.app.recent_cases),
+                picked,
+            )
+            return
+        if name == "new":
+            case_id: str | None
+            if args:
+                case_id = args[0]
+                goal = " ".join(args[1:]).strip()
+            else:
+                case_id = await self._prompt_async(
+                    "新建案件", "案件 ID，例如 CASE-2026-001", next_case_id(self._cases_base())
+                )
+                goal = ""
+            if not case_id:
+                self._focus_home_input()
+                return
+            try:
+                paths = create_case(self._cases_base(), case_id, goal=goal)
+            except Exception as exc:
+                self.notify(f"创建失败: {exc}", severity="error")
+                self._focus_home_input()
+                return
+            self.notify(f"已创建案件 {case_id}")
+            await self._load_case(paths.root, goal=goal)
+            return
+        if name == "dir":
+            raw = args[0] if args else await self._prompt_async(
+                "切换工作目录", "目录路径，例如 D:\\cases 或 .", str(self.home_dir)
+            )
+            if not raw:
+                self._focus_home_input()
+                return
+            target = Path(raw).expanduser()
+            if target.is_file():
+                target = target.parent
+            try:
+                target = target.resolve()
+            except OSError:
+                pass
+            if not target.is_dir():
+                self.notify(f"目录不存在：{target}", severity="error")
+                self._focus_home_input()
+                return
+            if (target / "case.toml").exists():
+                await self._load_case(target)
+                return
+            self.home_dir = target
+            self._persist_home_dir()
+            self._refresh_home()
+            self._focus_home_input()
+            self.notify(f"工作目录: {target}")
+            return
+        if name == "init":
+            try:
+                self._cases_base().mkdir(parents=True, exist_ok=True)
+                path = init_user_config(self.user_path)
+            except Exception as exc:
+                self.notify(f"初始化失败: {exc}", severity="error")
+                return
+            self._home_config = self._user_config()
+            self._refresh_home()
+            self._focus_home_input()
+            self.notify(f"已初始化 {self.home_dir}；用户配置 {path}")
+            return
+        if name == "fake":
+            if self.orchestrator is not None:
+                self.notify("案件已打开；离线演示开关仅对首页新会话生效", severity="warning")
+                return
+            self.fake = not self.fake
+            self._refresh_home()
+            self._focus_home_input()
+            self.notify("已切换为离线演示（无需 API Key）" if self.fake else "已切换为真实模型")
+            return
+        if name == "model":
+            self.action_agents()
+            return
+        if name == "api":
+            def providers_changed(changed: bool | None) -> None:
+                self._focus_home_input()
+                if changed:
+                    asyncio.create_task(self._after_settings_change("providers"))
+
+            self.push_screen(
+                ProviderScreen(
+                    self._user_config(),
+                    user_path=self.user_path,
+                    secrets_file=self.secrets_file,
+                    focus=args[0] if args else None,
+                ),
+                providers_changed,
+            )
+            return
+        if name == "mcp":
+            def mcp_changed(changed: bool | None) -> None:
+                self._focus_home_input()
+                if changed:
+                    asyncio.create_task(self._after_settings_change("mcp"))
+
+            statuses = self.orchestrator.mcp_manager.describe() if self.orchestrator and self.orchestrator.mcp_manager else []
+            self.push_screen(
+                McpServersScreen(
+                    self._user_config(),
+                    user_path=self.user_path,
+                    statuses=statuses,
+                ),
+                mcp_changed,
+            )
+            return
+        if name == "config":
+            def config_done(result: str | None) -> None:
+                self._focus_home_input()
+                if result == "reload":
+                    asyncio.create_task(self._after_settings_change("reload"))
+                elif result == "edit":
+                    asyncio.create_task(self._edit_user_config())
+
+            self.push_screen(
+                ConfigScreen(
+                    self._current_config(),
+                    user_path=self.user_path,
+                    secrets_file=self.secrets_file,
+                    case_dir=self.case_dir,
+                    home_dir=self.home_dir,
+                    fake=self.fake,
+                ),
+                config_done,
+            )
+            return
+        if name == "doctor":
+            self.push_screen(
+                DoctorScreen(self._current_config(), case_dir=self.case_dir),
+                lambda _result: self._focus_home_input(),
+            )
+            return
+        if name == "audit":
+            if self.orchestrator is None:
+                self.notify("请先打开案件", severity="warning")
+                return
+            result = self.orchestrator.ledger.verify()
+            if result.ok:
+                self.notify(f"审计链校验通过：{result.count} 条记录")
+            else:
+                self.notify(f"审计链校验失败：seq={result.error_seq} {result.error}", severity="error")
+            return
+        if name == "report":
+            if self.orchestrator is None:
+                self.notify("请先打开案件", severity="warning")
+                return
+            await self.action_report()
+            return
+        self.notify(f"未知命令 /{name}；输入 /help 查看可用命令", severity="error")
+
+    async def submit_home_prompt(self, text: str) -> None:
+        if self.orchestrator is not None:
+            if self._run_task and not self._run_task.done():
+                self.notify("分析正在运行", severity="warning")
+                return
+            self._run_task = asyncio.create_task(self._run_goal(text))
+            return
+        if not self._provider_ready():
+            self._pending_home_prompt = text
+            self.notify("尚未配置 API Key：请用 /api 设置，或输入 /fake 使用离线演示", severity="warning")
+            await self._run_home_command("api", [])
+            return
+        if (self.home_dir / "case.toml").exists():
+            target: Path | None = self.home_dir
+        else:
+            cases = list_cases(self._cases_base())
+            if len(cases) > 1:
+                self._pending_home_prompt = text
+                self._choose_case_for_prompt(text)
+                return
+            target = cases[0].root if cases else self._recent_case()
+        if target is None:
+            target = self._create_case_for_goal(text)
+        if target is not None:
+            self._pending_home_prompt = None
+            await self._load_case(target, goal=text)
+
+    def _choose_case_for_prompt(self, text: str) -> None:
+        def picked(result: str | None) -> None:
+            if result == "__new__":
+                target = self._create_case_for_goal(text)
+                if target is not None:
+                    self._pending_home_prompt = None
+                    asyncio.create_task(self._load_case(target, goal=text))
+            elif result:
+                self._pending_home_prompt = None
+                asyncio.create_task(self._load_case(Path(result), goal=text))
+            else:
+                self._pending_home_prompt = None
+
+        config = self._user_config()
+        self.push_screen(
+            CasePickerScreen(self._cases_base(), recent=config.app.recent_cases),
+            picked,
+        )
+
+    def _recent_case(self) -> Path | None:
+        for raw in self._user_config().app.recent_cases:
+            candidate = Path(raw).expanduser()
+            if (candidate / "case.toml").exists():
+                return candidate.resolve()
+        return None
+
+    def _provider_ready(self) -> bool:
+        """Whether the worker model (the one shown on the home screen) can run.
+
+        The reviewer/reporter roles are optional at runtime: review failures
+        degrade to a warning and the report summary falls back to the
+        deterministic template.  Requiring keys for every role here would
+        keep the home screen saying "未配置 Key" even after the user
+        configured the provider they actually selected for work.
+        """
+        if self.fake:
+            return True
+        config = self._current_config()
+        provider_name, _model = config.model_for("worker")
+        try:
+            provider = config.provider(provider_name)
+        except KeyError:
+            return False
+        if not provider.enabled:
+            return False
+        if resolve_api_key(provider_name, provider, secrets_file=self.secrets_file):
+            return True
+        return "127.0.0.1" in provider.base_url or "localhost" in provider.base_url
+
+    def _cases_base(self) -> Path:
+        if self.home_dir.name.lower() == "cases":
+            return self.home_dir
+        return self.home_dir / "cases"
+
+    def _find_case(self, raw: str) -> Path | None:
+        path = Path(raw).expanduser()
+        if path.exists():
+            path = path.resolve()
+            if path.is_file():
+                path = path.parent
+            if (path / "case.toml").exists():
+                return path
+        if CASE_ID_RE.match(raw):
+            for candidate in (self._cases_base() / raw,):
+                if (candidate / "case.toml").exists():
+                    return candidate.resolve()
+            for recent in self._user_config().app.recent_cases:
+                candidate = Path(recent).expanduser()
+                if candidate.name == raw and (candidate / "case.toml").exists():
+                    return candidate.resolve()
+        return None
+
+    def _create_case_for_goal(self, goal: str) -> Path | None:
+        base = self._cases_base()
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            case_id = next_case_id(base)
+            paths = create_case(base, case_id, goal=goal)
+        except Exception as exc:
+            self.notify(f"创建案件失败: {exc}", severity="error")
+            return None
+        self.notify(f"已创建案件 {case_id}，开始分析")
+        return paths.root
+
+    async def _new_case_interactive(self) -> None:
+        case_id = await self._prompt_async(
+            "新建案件", "案件 ID，例如 CASE-2026-001", next_case_id(self._cases_base())
+        )
+        if not case_id:
+            self._focus_home_input()
+            return
+        try:
+            paths = create_case(self._cases_base(), case_id)
+        except Exception as exc:
+            self.notify(f"创建失败: {exc}", severity="error")
+            self._focus_home_input()
+            return
+        await self._load_case(paths.root)
+
+    async def _load_case(self, case_dir: Path | str, goal: str = "") -> bool:
+        target = Path(case_dir).expanduser().resolve()
+        try:
+            orchestrator = self._make_orchestrator(target)
+        except Exception as exc:
+            self.notify(f"打开失败: {exc}", severity="error")
+            return False
+        old = self.orchestrator
+        self.orchestrator = orchestrator
+        self.case_dir = target
+        self.home_dir = self._project_root_for_case(target)
+        self.error = None
+        self._pending_run = goal or None
+        self._run_task = None
+        self._events.clear()
+        self._last_seq = 0
+        self._pending_home_prompt = None
+        try:
+            await self.recompose()
+            self._after_load()
+        except Exception as exc:
+            self.notify(f"加载案件失败: {exc}", severity="error")
+            self.orchestrator = old
+            self.case_dir = old.paths.root if old is not None else None
+            try:
+                await self.recompose()
+                if old is not None:
+                    self._after_load()
+            except Exception:
+                pass
+            return False
+        self._record_recent_case(target)
+        if old is not None and old is not orchestrator:
+            try:
+                old.cancel()
+                await old.aclose()
+            except Exception:
+                pass
+        return True
+
+    def _project_root_for_case(self, case_dir: Path) -> Path:
+        parent = case_dir.parent
+        if parent.name.lower() == "cases":
+            return parent.parent
+        return parent
+
+    def _record_recent_case(self, case_dir: Path) -> None:
+        config = self._user_config()
+        root = str(case_dir)
+        recent = [root] + [item for item in config.app.recent_cases if item != root]
+        config.app.recent_cases = recent[:10]
+        config.app.last_dir = str(self._project_root_for_case(case_dir))
+        try:
+            write_config(config, self.user_path)
+        except Exception:
+            pass
+        self._home_config = config
+
+    def _persist_home_dir(self) -> None:
+        config = self._user_config()
+        config.app.last_dir = str(self.home_dir)
+        try:
+            write_config(config, self.user_path)
+        except Exception:
+            pass
+        self._home_config = config
+
+    async def _apply_config_to_session(self) -> None:
+        if self.orchestrator is None:
+            self._refresh_home()
+            return
+        config = self.orchestrator.config
+        try:
+            merged = (
+                load_config(self.case_dir, user_path=self.user_path)
+                if self.case_dir is not None
+                else (self._home_config or self._user_config())
+            )
+        except Exception:
+            merged = self._home_config or self._user_config()
+        for field in ("default", "providers", "mcp", "forensics", "security", "tui", "budget", "branches", "audit"):
+            try:
+                setattr(config, field, getattr(merged, field))
+            except Exception:
+                pass
+        old_manager = self.orchestrator.mcp_manager
+        if old_manager is not None:
+            try:
+                await old_manager.close()
+            except Exception:
+                pass
+        try:
+            self.orchestrator.mcp_manager = (
+                McpManager(config, registry=self.orchestrator.tools) if config.mcp.enabled else None
+            )
+        except Exception:
+            self.orchestrator.mcp_manager = None
+        self.orchestrator._mcp_started = False
+        if not (self._run_task and not self._run_task.done()):
+            try:
+                await self.orchestrator.providers.aclose()
+            except Exception:
+                pass
+        self._refresh_home()
+        try:
+            if self.canvas is not None:
+                self.canvas.refresh_data()
+            self._update_chrome()
+        except Exception:
+            pass
+
+    async def _after_settings_change(self, kind: str = "") -> None:
+        self._home_config = self._user_config()
+        await self._apply_config_to_session()
+        if kind:
+            self.notify("配置已更新")
+        if kind in {"providers", "mcp", "reload"} and self._run_task and not self._run_task.done():
+            self.notify("分析运行中；新配置将在下次运行生效", severity="warning")
+        if (
+            kind == "providers"
+            and self._pending_home_prompt
+            and self.orchestrator is None
+            and self._provider_ready()
+        ):
+            text = self._pending_home_prompt
+            self._pending_home_prompt = None
+            await self.submit_home_prompt(text)
+
+    async def _edit_user_config(self) -> None:
+        try:
+            init_user_config(self.user_path)
+        except Exception as exc:
+            self.notify(f"无法创建配置: {exc}", severity="error")
+            return
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
+        if not editor:
+            editor = "notepad.exe" if sys.platform == "win32" else "nano"
+        try:
+            command = [*shlex.split(editor, posix=False), str(self.user_path)]
+            with self.suspend():
+                subprocess.run(command, check=False)
+        except Exception as exc:
+            self.notify(f"打开编辑器失败: {exc}", severity="error")
+            return
+        await self._after_settings_change("edit")
+
     async def action_search(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.events_pane is None:
             return
         query = await self._prompt_async("搜索事件", "输入关键字", self.events_pane.search)
@@ -519,13 +1198,22 @@ class ExtractMeApp(App[None]):
             self.events_pane.set_search(query)
 
     def action_clear_events(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self.events_pane is not None:
             self.events_pane.clear_view()
 
     def action_help(self) -> None:
-        self.push_screen(HelpScreen())
+        if len(self.screen_stack) > 1:
+            return
+        self.push_screen(
+            HelpScreen(home=self.orchestrator is None),
+            lambda _result: self._focus_home_input(),
+        )
 
     async def action_quit(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
         if self._run_task and not self._run_task.done():
             if not await self._confirm_async("quit", {"running": True}):
                 return
@@ -628,38 +1316,17 @@ class ExtractMeApp(App[None]):
             current = self.events_pane.size.height if self.events_pane else 10
             self.events_pane.styles.height = max(5, min(20, current + message.dy))
 
-    def on_empty_state_open_case(self, message: EmptyState.OpenCase) -> None:
-        asyncio.create_task(self._open_case())
+    def on_home_view_submitted(self, message: HomeView.Submitted) -> None:
+        asyncio.create_task(self.submit_home_prompt(message.text))
 
-    def on_empty_state_new_case(self, message: EmptyState.NewCase) -> None:
-        asyncio.create_task(self._new_case())
+    def on_home_view_command(self, message: HomeView.Command) -> None:
+        asyncio.create_task(self._run_home_command(message.name, message.args))
 
-    async def _open_case(self) -> None:
-        path = await self._prompt_async("打开案件", "案件目录路径，例如 cases/CASE-2026-001", "")
-        if not path:
-            return
-        try:
-            self.orchestrator = self._make_orchestrator(Path(path).expanduser().resolve())
-            self.error = None
-            await self.recompose()
-            self._after_load()
-            self.notify("案件已打开")
-        except Exception as exc:
-            self.notify(f"打开失败: {exc}", severity="error")
+    def on_home_view_open_case(self, message: HomeView.OpenCase) -> None:
+        asyncio.create_task(self._run_home_command("case", []))
 
-    async def _new_case(self) -> None:
-        case_id = await self._prompt_async("新建案件", "案件 ID，例如 CASE-2026-001", "CASE-2026-001")
-        if not case_id:
-            return
-        try:
-            paths = create_case(Path.cwd() / "cases", case_id)
-            self.orchestrator = self._make_orchestrator(paths.root)
-            self.error = None
-            await self.recompose()
-            self._after_load()
-            self.notify(f"案件已创建: {paths.root}")
-        except Exception as exc:
-            self.notify(f"创建失败: {exc}", severity="error")
+    def on_home_view_new_case(self, message: HomeView.NewCase) -> None:
+        asyncio.create_task(self._run_home_command("new", []))
 
     def on_unmount(self) -> None:
         if self.orchestrator is not None:
@@ -673,5 +1340,11 @@ class ExtractMeApp(App[None]):
                 pass
 
 
-def run(case_dir: Path | str | None = None, goal: str = "", fake: bool = False) -> None:
-    ExtractMeApp(case_dir, goal=goal, fake=fake).run()
+def run(
+    case_dir: Path | str | None = None,
+    goal: str = "",
+    fake: bool = False,
+    *,
+    home_dir: Path | str | None = None,
+) -> None:
+    ExtractMeApp(case_dir, goal=goal, fake=fake, home_dir=home_dir).run()

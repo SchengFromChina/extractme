@@ -379,29 +379,6 @@ class Inspector(Vertical):
         return Text("\n".join(lines[-80:]) or "暂无事件。", style="grey70")
 
 
-class EmptyState(Vertical):
-    class NewCase(Message):
-        pass
-
-    class OpenCase(Message):
-        pass
-
-    def compose(self) -> ComposeResult:
-        yield Static(
-            "ExtractMe\n\n电子取证智能体\n\n新建案件或打开已有案件开始。",
-            id="empty-title",
-        )
-        with Horizontal(id="empty-actions"):
-            yield Button("新建案件", id="btn-new", variant="primary")
-            yield Button("打开案件", id="btn-open")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn-new":
-            self.post_message(self.NewCase())
-        elif event.button.id == "btn-open":
-            self.post_message(self.OpenCase())
-
-
 class ConfirmScreen(ModalScreen[bool]):
     BINDINGS = [("escape", "dismiss(False)", "取消"), ("enter", "dismiss(True)", "确认")]
 
@@ -425,16 +402,17 @@ class ConfirmScreen(ModalScreen[bool]):
 class PromptScreen(ModalScreen[str | None]):
     BINDINGS = [("escape", "dismiss(None)", "取消")]
 
-    def __init__(self, title: str, placeholder: str = "", value: str = ""):
+    def __init__(self, title: str, placeholder: str = "", value: str = "", *, password: bool = False):
         super().__init__()
         self.heading = title
         self.placeholder = placeholder
         self.value = value
+        self.password = password
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal"):
             yield Static(self.heading, classes="modal-title")
-            yield Input(value=self.value, placeholder=self.placeholder, id="prompt-input")
+            yield Input(value=self.value, placeholder=self.placeholder, password=self.password, id="prompt-input")
             with Horizontal(classes="modal-actions"):
                 yield Button("确定", id="prompt-ok", variant="primary")
                 yield Button("取消", id="prompt-cancel")
@@ -502,7 +480,36 @@ class CommandPalette(ModalScreen[str | None]):
         ("clear", "清空事件视图"),
         ("help", "快捷键帮助"),
         ("quit", "退出"),
+        ("home:case", "打开案件"),
+        ("home:new", "新建案件"),
+        ("home:mcp", "MCP 服务配置"),
+        ("home:api", "API Key 与 Provider"),
+        ("home:model", "Agents 与模型"),
+        ("home:config", "配置与路径"),
+        ("home:doctor", "环境检查"),
+        ("home:audit", "校验审计链"),
     ]
+
+    HOME_COMMANDS = [
+        ("home:case", "打开案件"),
+        ("home:new", "新建案件"),
+        ("home:dir", "切换工作目录"),
+        ("home:mcp", "MCP 服务配置"),
+        ("home:api", "API Key 与 Provider"),
+        ("home:model", "Agents 与模型"),
+        ("home:config", "配置与路径"),
+        ("home:doctor", "环境检查"),
+        ("home:init", "初始化工作目录"),
+        ("home:fake", "切换离线演示"),
+        ("home:audit", "校验审计链"),
+        ("home:report", "生成报告"),
+        ("home:help", "快捷键与命令"),
+        ("home:quit", "退出"),
+    ]
+
+    def __init__(self, commands: list[tuple[str, str]] | None = None):
+        super().__init__()
+        self.commands = list(commands or self.PALETTE_COMMANDS)
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="palette"):
@@ -516,7 +523,7 @@ class CommandPalette(ModalScreen[str | None]):
     def _filter(self, query: str) -> None:
         options = self.query_one("#palette-options", OptionList)
         options.clear_options()
-        for key, label in self.PALETTE_COMMANDS:
+        for key, label in self.commands:
             if not query or query.lower() in label.lower() or query.lower() in key:
                 options.add_option(Option(label, id=key))
         if options.option_count:
@@ -539,19 +546,33 @@ class CommandPalette(ModalScreen[str | None]):
 class HelpScreen(ModalScreen[None]):
     BINDINGS = [("escape", "dismiss(None)", "关闭"), ("q", "dismiss(None)", "关闭")]
 
+    def __init__(self, *, home: bool = False):
+        super().__init__()
+        self.home = home
+
     def compose(self) -> ComposeResult:
+        body = (
+            "直接输入目标：自动打开最近案件，或新建案件并开始分析\n"
+            "输入 / 查看命令补全；↑↓ 选择命令；Tab 补全；Enter 执行\n"
+            "Ctrl+P 命令面板   Shift+Tab Agents 与模型   Esc 清空/收起\n\n"
+            "常用命令：\n"
+            "  /case 打开案件    /new 新建案件    /dir 切换工作目录\n"
+            "  /mcp MCP 配置     /api API Key     /model 角色模型\n"
+            "  /config 配置路径  /doctor 环境检查 /fake 离线演示\n"
+            "  /audit 审计校验   /report 生成报告 /help 帮助    /quit 退出\n\n"
+            "提示：未配置 API Key 时，先用 /api 设置，或输入 /fake 离线体验。"
+        ) if self.home else (
+            "↑↓←→ 移动选择   Enter 详情   Tab 面板切换\n"
+            "a 加分支   p 暂停/继续   x 中断   X 回退\n"
+            "f 聚焦 / Esc 返回   h 剪枝节点显示   P Agent/OS 进程树\n"
+            "Ctrl+滚轮 紧凑/详细   Shift+滚轮 横向滚动\n"
+            "/ 或 Ctrl+P 命令面板   Ctrl+F 搜索   Ctrl+L 清屏\n"
+            "Shift+Tab Agents 与模型   s 生成报告   r 运行目标   q 退出\n\n"
+            "鼠标：单击选择，双击 Focus，右键菜单，拖拽空白平移，拖拽节点到另一父节点重挂。"
+        )
         with Vertical(classes="modal help"):
-            yield Static("ExtractMe 快捷键", classes="modal-title")
-            yield Static(
-                "↑↓←→ 移动选择   Enter 详情   Tab 面板切换\n"
-                "a 加分支   p 暂停/继续   x 中断   X 回退\n"
-                "f 聚焦 / Esc 返回   h 剪枝节点显示   P Agent/OS 进程树\n"
-                "Ctrl+滚轮 紧凑/详细   Shift+滚轮 横向滚动\n"
-                "/ 或 Ctrl+P 命令面板   Ctrl+F 搜索   Ctrl+L 清屏\n"
-                "s 生成报告   r 运行目标   q 退出\n\n"
-                "鼠标：单击选择，双击 Focus，右键菜单，拖拽空白平移，拖拽节点到另一父节点重挂。",
-                classes="modal-body",
-            )
+            yield Static("ExtractMe 首页" if self.home else "ExtractMe 快捷键", classes="modal-title")
+            yield Static(body, classes="modal-body")
             yield Button("关闭", id="help-close", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

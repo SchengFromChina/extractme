@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS checkpoint_files(
 CREATE TABLE IF NOT EXISTS evidence(
   id TEXT PRIMARY KEY,
   path TEXT NOT NULL UNIQUE,
+  access_path TEXT,
   sha256 TEXT NOT NULL,
   size INTEGER NOT NULL,
   mtime_ns INTEGER NOT NULL,
@@ -127,7 +128,18 @@ class Registry:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout=15000")
         self._conn.executescript(SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Additive migrations for cases created by older builds."""
+
+        columns = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(evidence)").fetchall()
+        }
+        if "access_path" not in columns:
+            self._conn.execute("ALTER TABLE evidence ADD COLUMN access_path TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -441,12 +453,25 @@ class Registry:
         kind: str,
         note: str,
         source: str,
+        access_path: str | None = None,
     ) -> None:
         with self.tx() as conn:
             conn.execute(
-                """INSERT INTO evidence(id,path,sha256,size,mtime_ns,kind,note,source,added_at)
-                   VALUES(?,?,?,?,?,?,?,?,?)""",
-                (evidence_id, path, sha256, size, mtime_ns, kind, note, source, utcnow_iso()),
+                """INSERT INTO evidence(
+                     id,path,access_path,sha256,size,mtime_ns,kind,note,source,added_at
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    evidence_id,
+                    path,
+                    access_path,
+                    sha256,
+                    size,
+                    mtime_ns,
+                    kind,
+                    note,
+                    source,
+                    utcnow_iso(),
+                ),
             )
 
     def evidence_by_id(self, evidence_id: str) -> sqlite3.Row | None:
@@ -456,6 +481,18 @@ class Registry:
     def evidence_by_path(self, path: str) -> sqlite3.Row | None:
         with self._lock:
             return self._conn.execute("SELECT * FROM evidence WHERE path=?", (path,)).fetchone()
+
+    def evidence_by_access_path(self, path: str) -> sqlite3.Row | None:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM evidence WHERE access_path=?", (path,)
+            ).fetchone()
+
+    def evidence_by_source(self, source: str) -> sqlite3.Row | None:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM evidence WHERE source=?", (source,)
+            ).fetchone()
 
     def evidence_list(self) -> list[sqlite3.Row]:
         with self._lock:

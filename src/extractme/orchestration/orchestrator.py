@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from ..config.loader import load_case
 from ..config.schema import AppConfig, CaseMeta
 from ..events import EventBus
 from ..evidence.service import EvidenceService
+from ..providers.base import encode_tool_name
 from ..providers.registry import ProviderRegistry
 from ..report.service import ReportService
 from ..tools.base import ConfirmFn, ToolContext, ToolRegistry
@@ -110,10 +112,7 @@ class Orchestrator:
             skills=skills,
             available_tools=self.tools.names(),
         )
-        self.context_builder.tool_catalog = "\n".join(
-            f"- {spec.name} (read_only={spec.read_only}): {spec.description}"
-            for spec in self.tools.specs()
-        )
+        self.context_builder.tool_catalog = self._tool_catalog()
         self.runtime = AgentRunner(
             self.providers,
             self.tools,
@@ -141,6 +140,14 @@ class Orchestrator:
             except Exception:
                 self.mcp_manager = None
 
+    def _tool_catalog(self) -> str:
+        """Render the catalog with the same names sent to OpenAI-compatible APIs."""
+
+        return "\n".join(
+            f"- {encode_tool_name(spec.name)} (read_only={spec.read_only}): {spec.description}"
+            for spec in self.tools.specs()
+        )
+
     async def ensure_mcp(self) -> None:
         if self.mcp_manager is None or self._mcp_started:
             return
@@ -149,10 +156,7 @@ class Orchestrator:
             proxies = await self.mcp_manager.start_all()
             if proxies:
                 self.context_builder.available_tools = self.tools.names()
-                self.context_builder.tool_catalog = "\n".join(
-                    f"- {spec.name} (read_only={spec.read_only}): {spec.description}"
-                    for spec in self.tools.specs()
-                )
+                self.context_builder.tool_catalog = self._tool_catalog()
                 self.bus.emit(
                     "mcp.started",
                     {"tools": [proxy.name for proxy in proxies]},
@@ -263,10 +267,16 @@ class Orchestrator:
         else:
             self.tree.update(root.id, action="生成分析计划", goal=goal)
         plan, raw = await self.planner.plan(self.case, evidence, goal)
+        # A plan is a time-ordered pipeline: chain each step under the previous
+        # one.  Alternatives are added as sibling branches later by the Reviewer.
+        # Keeping all steps under the root made a sequential plan look like N
+        # parallel branches and caused offset-dependent steps to run too early.
+        parent_id = root.id
         for item in plan:
-            self.tree.add_task(
-                root.id,
-                title=item.title,
+            title = re.sub(r"^N\d+\s+", "", item.title).strip() or item.title
+            child = self.tree.add_task(
+                parent_id,
+                title=title,
                 goal=item.goal,
                 acceptance=item.acceptance,
                 skill=item.skill,
@@ -274,6 +284,7 @@ class Orchestrator:
                 budget_tokens=item.budget_tokens,
                 kind="report" if item.skill == "report-writing" else "task",
             )
+            parent_id = child.id
         planned_budget = sum(item.budget_tokens for item in plan)
         self.tree.update(
             root.id,
@@ -287,6 +298,18 @@ class Orchestrator:
         )
 
     # ------------------------------------------------------------- running
+    def missing_evidence(self) -> list[str]:
+        missing: list[str] = []
+        for record in self.evidence.list():
+            try:
+                path = self.evidence.path_of(record.id)
+            except Exception as exc:  # pragma: no cover - defensive
+                missing.append(f"{record.id}: {exc}")
+                continue
+            if not path.is_file():
+                missing.append(f"{record.id}: {record.path} (读取路径 {path})")
+        return missing
+
     def _node_context(self, node: TreeNode) -> ToolContext:
         cancel = self._cancel_events.setdefault(node.id, asyncio.Event())
         return ToolContext(
@@ -389,6 +412,16 @@ class Orchestrator:
         self._running = True
         self.bus.emit("run.start", {"goal": goal}, actor={"type": "scheduler", "id": "scheduler"})
         try:
+            missing = self.missing_evidence()
+            if missing:
+                result.error = "EVIDENCE_MISSING: " + "; ".join(missing)
+                self.bus.emit(
+                    "evidence.missing",
+                    {"missing": missing},
+                    level="error",
+                    actor={"type": "scheduler", "id": "scheduler"},
+                )
+                return result
             await self.ensure_mcp()
             await self.ensure_plan(goal)
             root = self.tree.get(self.tree.root or "")

@@ -176,6 +176,7 @@ await manager.close()
 - `load_servers(config)` 接受 `AppConfig`、`McpSection` 或配置列表，只返回 `enabled=True` 的项。
 - `McpManager` 对每个服务独立 `try/except`；失败时关闭半启动客户端、记录 `degraded` 与错误文本，不影响其他服务。
 - `config.acl` 为空表示不加 ACL；非空则构造 `ToolAcl`（默认 deny）。
+- 首页 `/mcp` 提供增删、启停与连通性测试；`upsert_server` / `remove_server` / `probe_server` 负责写回用户配置与探测工具数。保存后重建 `McpManager`，下次运行生效。
 
 ## 8. 测试
 

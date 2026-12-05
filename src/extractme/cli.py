@@ -4,53 +4,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import importlib.util
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .case import CasePaths, create_case, list_cases
-from .config.loader import init_user_config, load_case, load_config
+from .config.loader import init_user_config, load_case
 from .config.schema import AppConfig, ModelRoles
-from .config.secrets import resolve_api_key, secret_statuses
-
-CORE_MODULES = ["textual", "rich", "httpx", "pydantic", "jinja2", "yaml", "tomli_w", "filelock", "platformdirs"]
-OPTIONAL_MODULES = {
-    "pytsk3": "磁盘镜像解析（E01/raw）",
-    "yara": "YARA 扫描",
-    "pefile": "PE 静态分析",
-    "Evtx": "EVTX 解析",
-    "regipy": "注册表解析",
-    "volatility3": "内存取证（Volatility3）",
-    "scapy": "PCAP 原生解析",
-}
-OPTIONAL_BINARIES = {
-    "vol": "Volatility3",
-    "vol.py": "Volatility3",
-    "fls": "SleuthKit",
-    "icat": "SleuthKit",
-    "mmls": "SleuthKit",
-    "tshark": "Wireshark/tshark",
-    "capinfos": "Wireshark",
-    "yara": "YARA CLI",
-    "rizin": "rizin",
-    "ghidraRun": "Ghidra",
-    "analyzeHeadless": "Ghidra",
-    "qemu-img": "QEMU",
-    "java": "JDK",
-    "git": "Git（diff3 合并）",
-}
-
-
-def _has_module(name: str) -> bool:
-    try:
-        return importlib.util.find_spec(name) is not None
-    except (ImportError, ValueError):
-        return False
+from .config.secrets import resolve_api_key
+from .diagnostics import collect_diagnostics, plain_rows, required_ok
 
 
 def _print_table(rows: list[tuple[str, str, str]]) -> None:
@@ -66,7 +31,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     path = init_user_config(force=args.force)
     print(f"已初始化目录: {target}")
     print(f"用户配置: {path}")
-    print("下一步: extractme case new --name CASE-2026-001 --base cases")
+    print("下一步: 直接运行 extractme 打开首页，或 extractme case new --name CASE-2026-001 --base cases")
     return 0
 
 
@@ -84,6 +49,7 @@ def cmd_case_new(args: argparse.Namespace) -> int:
     print(f"已创建案件: {paths.root}")
     print(f"证据目录: {paths.evidence}")
     print(f"下一步: 将证据放入 evidence/ 后运行 extractme tui --case \"{paths.root}\"")
+    print("或直接运行 extractme 打开首页，输入目标开始分析。")
     return 0
 
 
@@ -105,13 +71,59 @@ def cmd_case_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_evidence_add(args: argparse.Namespace) -> int:
+    from .audit.ledger import AuditLedger
+    from .events import EventBus
+    from .evidence.service import EvidenceService
+    from .workspace.registry import Registry
+
+    paths = CasePaths.open(Path(args.case))
+    meta = load_case(paths.root)[0].case
+    registry = Registry(paths.registry_db)
+    try:
+        service = EvidenceService(
+            paths,
+            registry=registry,
+            ledger=AuditLedger(paths.ledger, meta.id),
+            bus=EventBus(paths.events_jsonl, meta.id),
+        )
+        record = service.add(
+            args.path,
+            kind=args.kind,
+            note=args.note,
+            external=args.external,
+        )
+        print(f"Evidence: {record.id}")
+        print(f"Path: {record.path}")
+        if record.access_path and record.access_path != record.path:
+            print(f"Access path: {record.access_path}")
+        print(f"Kind: {record.kind}")
+        print(f"Size: {record.size}")
+        print(f"SHA-256: {record.sha256}")
+        if record.external:
+            print("Mode: external in-place read-only reference (image not copied)")
+    finally:
+        registry.close()
+    return 0
+
+
 def cmd_tui(args: argparse.Namespace) -> int:
-    if not args.case:
-        print("需要 --case 指定案件目录；可先运行 extractme case new。")
-        return 2
     from .tui.app import ExtractMeApp
 
-    app = ExtractMeApp(Path(args.case), goal=args.goal, fake=args.fake)
+    case = getattr(args, "case", "") or ""
+    home_dir = getattr(args, "dir", None)
+    if not case:
+        app = ExtractMeApp(None, goal=args.goal, fake=args.fake, home_dir=home_dir)
+    else:
+        app = ExtractMeApp(Path(case), goal=args.goal, fake=args.fake, home_dir=home_dir)
+    app.run()
+    return 0
+
+
+def cmd_home(args: argparse.Namespace) -> int:
+    from .tui.app import ExtractMeApp
+
+    app = ExtractMeApp(None, goal=args.goal, fake=args.fake, home_dir=args.dir)
     app.run()
     return 0
 
@@ -330,48 +342,9 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    rows: list[tuple[str, str, str]] = []
-    ok = True
-    py_ok = sys.version_info >= (3, 12)
-    rows.append(("✓" if py_ok else "✗", "Python", sys.version.split()[0]))
-    ok = ok and py_ok
-    for name in CORE_MODULES:
-        present = _has_module(name)
-        rows.append(("✓" if present else "✗", f"python:{name}", "已安装" if present else "缺失（核心依赖）"))
-        ok = ok and present
-    for name, label in OPTIONAL_MODULES.items():
-        present = _has_module(name)
-        rows.append(("✓" if present else "⚠", f"python:{name}", label if present else f"可选：{label}"))
-    for name, label in OPTIONAL_BINARIES.items():
-        path = shutil.which(name)
-        rows.append(("✓" if path else "⚠", f"bin:{name}", path or f"未安装（{label}，可选）"))
-    try:
-        import sqlite3
-
-        conn = sqlite3.connect(":memory:")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.close()
-        rows.append(("✓", "sqlite", "WAL 可用"))
-    except Exception as exc:
-        rows.append(("✗", "sqlite", str(exc)))
-        ok = False
-    try:
-        import shutil as _shutil
-
-        free_gb = _shutil.disk_usage(Path.cwd()).free / (1024**3)
-        rows.append(("✓" if free_gb >= 2 else "⚠", "disk", f"{free_gb:.1f} GB 可用"))
-    except OSError:
-        pass
-    rows.append(("✓" if sys.stdout.isatty() else "⚠", "terminal", "TTY" if sys.stdout.isatty() else "非 TTY"))
-    try:
-        _, config = load_case(Path(args.case).resolve()) if args.case else (None, load_config())
-        for status in secret_statuses(config):
-            rows.append(
-                ("✓" if status.present else "⚠", f"key:{status.provider}", "已设置" if status.present else f"未设置 {status.env_name}")
-            )
-    except Exception as exc:
-        rows.append(("⚠", "config", str(exc)))
-    _print_table(rows)
+    case_dir = Path(args.case).expanduser().resolve() if args.case else None
+    rows = collect_diagnostics(case_dir=case_dir)
+    _print_table(plain_rows(rows))
     print()
     print("提示：外部工具缺失不影响核心流程；证据解析优先使用 Python 原生实现。")
     if args.install:
@@ -381,7 +354,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print("  winget install Python.Python.3.12")
         print("  # Volatility3: uv pip install volatility3")
         print("  # SleuthKit / Ghidra / rizin: 从官网下载并加入 PATH")
-    return 0 if ok else 1
+    return 0 if required_ok(rows) else 1
 
 
 def cmd_mcp_serve(args: argparse.Namespace) -> int:
@@ -449,8 +422,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base", default="cases")
     p.set_defaults(func=cmd_case_list)
 
-    p = sub.add_parser("tui", help="启动 TUI")
+    evidence = sub.add_parser("evidence", help="证据管理")
+    evidence_sub = evidence.add_subparsers(dest="evidence_command")
+    p = evidence_sub.add_parser("add", help="登记证据（--external 原位只读引用，不复制）")
+    p.add_argument("path")
+    p.add_argument("--case", required=True)
+    p.add_argument("--external", action="store_true", help="原位只读引用，不复制镜像")
+    p.add_argument("--kind", default=None)
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_evidence_add)
+
+    p = sub.add_parser("home", help="启动首页（opencode 风格）")
+    p.add_argument("--dir", default=None, help="工作目录")
+    p.add_argument("--goal", default="")
+    p.add_argument("--fake", action="store_true", help="离线演示 Provider")
+    p.set_defaults(func=cmd_home)
+
+    p = sub.add_parser("tui", help="启动 TUI（无 --case 时进入首页）")
     p.add_argument("--case", default="")
+    p.add_argument("--dir", default=None, help="首页工作目录")
     p.add_argument("--goal", default="")
     p.add_argument("--fake", action="store_true", help="离线演示 Provider")
     p.set_defaults(func=cmd_tui)
@@ -501,6 +491,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+SUBCOMMANDS = {
+    "init",
+    "case",
+    "evidence",
+    "home",
+    "tui",
+    "run",
+    "report",
+    "audit",
+    "replay",
+    "doctor",
+    "mcp",
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32" and sys.stdout.isatty():
         try:
@@ -517,7 +522,22 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, OSError):
             pass
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw:
+        if os.environ.get("EXTRACTME_NO_TUI") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.print_help()
+            return 0
+        raw = ["home"]
+    elif raw[0] not in SUBCOMMANDS and not raw[0].startswith("-"):
+        candidate = Path(raw[0]).expanduser()
+        if candidate.exists():
+            if candidate.is_file() and candidate.name == "case.toml":
+                raw = ["tui", "--case", str(candidate.parent), *raw[1:]]
+            elif candidate.is_dir() and (candidate / "case.toml").exists():
+                raw = ["tui", "--case", raw[0], *raw[1:]]
+            else:
+                raw = ["home", "--dir", raw[0], *raw[1:]]
+    args = parser.parse_args(raw)
     if not hasattr(args, "func"):
         parser.print_help()
         return 0

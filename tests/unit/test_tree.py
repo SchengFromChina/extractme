@@ -38,6 +38,22 @@ def test_tree_add_and_states(case_env):
     assert tree.completed()
 
 
+def test_runnable_waits_for_parent_in_a_chain(case_env):
+    tree = _tree(case_env)
+    root = tree.ensure_root(goal="chain")
+    tree.set_state(root.id, "running")
+    first = tree.add_task(root.id, title="first", goal="1")
+    second = tree.add_task(first.id, title="second", goal="2")
+    third = tree.add_task(second.id, title="third", goal="3")
+    assert [node.id for node in tree.runnable()] == [first.id]
+    tree.set_state(first.id, "running")
+    tree.set_state(first.id, "committed", final_text="ok")
+    assert [node.id for node in tree.runnable()] == [second.id]
+    tree.set_state(second.id, "running")
+    tree.set_state(second.id, "committed", final_text="ok")
+    assert [node.id for node in tree.runnable()] == [third.id]
+
+
 def test_invalid_transition_rejected(case_env):
     tree = _tree(case_env)
     root = tree.ensure_root()

@@ -132,6 +132,17 @@ class ContextBuilder:
         lines.append("如结论依赖这些文件，请重新 read 后再引用。")
         return "\n".join(lines)
 
+    def _previous_findings(self, node: TreeNode) -> str:
+        """Give a chained worker the conclusions of its immediate ancestors."""
+
+        ancestors = [item for item in reversed(self.tree.ancestors(node.id)) if item.final_text]
+        if not ancestors:
+            return ""
+        chunks: list[str] = []
+        for item in ancestors[-2:]:
+            chunks.append(f"## {item.id} {item.title}\n{item.final_text[:4000]}")
+        return "\n\n".join(chunks)
+
     def _skills_section(self, node: TreeNode, evidence: list[dict[str, Any]], goal: str) -> str:
         if self.skills is None:
             return ""
@@ -237,6 +248,9 @@ class ContextBuilder:
         if skill_text:
             sections["skills"] = skill_text
         sections["delta"] = self._delta(node.branch)
+        previous = self._previous_findings(node)
+        if previous:
+            sections["previous"] = previous
         sections["tree"] = tree_summary or self.tree.summary()
         sections["task"] = (
             f"【当前节点】{node.id} · {node.title}\n"
@@ -250,7 +264,7 @@ class ContextBuilder:
         if extra:
             sections["extra"] = "\n".join(f"{key}: {value}" for key, value in extra.items())
         messages: list[ChatMessage] = [ChatMessage(role="system", content=system)]
-        for name in ("case", "skills", "delta", "tree", "task", "extra"):
+        for name in ("case", "skills", "delta", "previous", "tree", "task", "extra"):
             if sections.get(name):
                 messages.append(ChatMessage(role="user", content=f"【{name}】\n{sections[name]}"))
         messages.extend(history or [])

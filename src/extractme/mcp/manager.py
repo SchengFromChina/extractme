@@ -60,6 +60,48 @@ def create_client(config: McpServerConfig) -> McpClient:
     raise ValueError(f"未知 MCP transport: {config.transport!r}")
 
 
+def upsert_server(config: AppConfig, server: McpServerConfig) -> AppConfig:
+    """Insert or replace a server by name in ``config.mcp.servers``."""
+    servers = [item for item in config.mcp.servers if item.name != server.name]
+    servers.append(server)
+    config.mcp.servers = servers
+    return config
+
+
+def remove_server(config: AppConfig, name: str) -> bool:
+    before = len(config.mcp.servers)
+    config.mcp.servers = [item for item in config.mcp.servers if item.name != name]
+    return len(config.mcp.servers) != before
+
+
+def set_server_enabled(config: AppConfig, name: str, enabled: bool) -> bool:
+    for server in config.mcp.servers:
+        if server.name == name:
+            server.enabled = enabled
+            return True
+    return False
+
+
+async def probe_server(server: McpServerConfig) -> tuple[bool, str]:
+    """Start one server, list its tools and close it again.
+
+    Returns ``(ok, detail)``; failures are isolated and reported as text.
+    """
+    candidate = server.model_copy(update={"enabled": True})
+    manager = McpManager(candidate)
+    try:
+        proxies = await manager.start_all()
+        state = manager.states.get(candidate.name)
+        if state is not None and state.status == "running":
+            return True, f"连接成功，发现 {len(proxies)} 个工具"
+        error = state.error if state is not None else "服务未启动"
+        return False, error or "未知错误"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    finally:
+        await manager.close()
+
+
 @dataclass(slots=True)
 class McpServerState:
     config: McpServerConfig

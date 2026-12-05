@@ -64,7 +64,15 @@ def _record_path(ctx: ToolContext, ref: str) -> tuple[Path, str] | None:
         record = ctx.evidence.get(ref)
     except KeyError:
         return None
-    path = (ctx.paths.root / record.path).resolve(strict=False)
+    raw = record.access_path or record.path
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        # External evidence is registered explicitly (never copied) and is
+        # still opened read-only.  The registry record is the authorization.
+        # Keep the registered access path (an ASCII junction on Windows)
+        # unresolved so libewf never receives the original non-ASCII path.
+        return candidate, record.path
+    path = (ctx.paths.root / raw).resolve(strict=False)
     evidence_root = ctx.paths.evidence.resolve(strict=False)
     if not _inside(path, evidence_root):
         raise ToolError("PERMISSION", f"证据记录路径越界: {record.path}")

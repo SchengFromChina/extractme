@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import tomli_w
@@ -166,6 +167,24 @@ def list_cases(base_dir: Path) -> list[CasePaths]:
         if child.is_dir() and (child / "case.toml").exists():
             out.append(CasePaths(child.resolve()))
     return out
+
+
+def next_case_id(base_dir: Path, *, year: int | None = None) -> str:
+    """Return the next free ``CASE-YYYY-NNN`` id for a case base directory."""
+    base = Path(base_dir)
+    year = year or datetime.now().year
+    prefix = f"CASE-{year}-"
+    highest = 0
+    if base.exists():
+        for child in base.iterdir():
+            if not child.is_dir() or not child.name.startswith(prefix):
+                continue
+            if CASE_ID_RE.match(child.name):
+                try:
+                    highest = max(highest, int(child.name.rsplit("-", 1)[1]))
+                except ValueError:
+                    continue
+    return f"{prefix}{highest + 1:03d}"
 
 
 def archive_case(paths: CasePaths, target: Path) -> Path:

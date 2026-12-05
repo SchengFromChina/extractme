@@ -16,6 +16,7 @@ from .base import (
     Delta,
     ProviderError,
     Usage,
+    decode_tool_name,
     estimate_cost,
 )
 
@@ -153,7 +154,7 @@ class OpenAICompatibleProvider:
                                 type="tool_call",
                                 tool_index=index,
                                 tool_id=str(call.get("id") or ""),
-                                tool_name=str(fn.get("name") or ""),
+                                tool_name=decode_tool_name(str(fn.get("name") or "")),
                                 tool_args_delta=str(fn.get("arguments") or ""),
                             )
                         if choice.get("finish_reason"):
